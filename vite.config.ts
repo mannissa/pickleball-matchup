@@ -78,6 +78,9 @@ function localApiPlugin(): Plugin {
               statusCode = code
               return apiRes
             },
+            setHeader(name: string, value: string) {
+              res.setHeader(name, value)
+            },
             json(payload: unknown) {
               res.statusCode = statusCode
               res.setHeader('Content-Type', 'application/json')

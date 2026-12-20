@@ -1,53 +1,138 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Player, AppSettings, SessionState } from './types';
 import { loadPlayers, savePlayers, loadSettings, saveSettings, loadSessions, saveSessions } from './utils/storage';
-import { fetchCloudSnapshot, mergeSnapshots, pushCloudSnapshot } from './utils/cloudStore';
+import {
+  fetchCloudSnapshot,
+  isCloudSyncAvailable,
+  mergeSnapshots,
+  pushCloudSnapshot,
+} from './utils/cloudStore';
 import type { AppSnapshot } from './utils/cloudStore';
+import { isSessionFinished } from './utils/rotations';
 import { AppContent } from './components/AppContent';
+
+function snapshotJson(snapshot: AppSnapshot): string {
+  return JSON.stringify(snapshot);
+}
+
+function findActiveSession(sessions: SessionState[]): SessionState | null {
+  return sessions.find(sess => !isSessionFinished(sess)) ?? null;
+}
 
 export function App() {
   const [players, setPlayers] = useState<Player[]>(() => loadPlayers());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sessions, setSessions] = useState<SessionState[]>(() => loadSessions());
-  const [activeSession, setActiveSession] = useState<SessionState | null>(() => {
-    const list = loadSessions();
-    return list.length > 0 ? list[0] : null;
-  });
+  const [activeSession, setActiveSession] = useState<SessionState | null>(() =>
+    findActiveSession(loadSessions())
+  );
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
 
-  const initialSnapshotRef = useRef<AppSnapshot>({ players, settings, sessions });
+  const stateRef = useRef<AppSnapshot>({ players, settings, sessions });
+
+  useEffect(() => {
+    stateRef.current = { players, settings, sessions };
+  }, [players, settings, sessions]);
+
   const hadLocalPlayersRef = useRef(
     typeof localStorage !== 'undefined' && localStorage.getItem('pb_players_v1') !== null
   );
+  const cloudSyncEnabledRef = useRef(false);
+  const lastSyncedJsonRef = useRef<string | null>(null);
 
-  // Pull remote history once on load, merge with local data, then enable syncing
+  // Pull remote history on load and keep it fresh across devices/tabs.
   useEffect(() => {
+    if (!isCloudSyncAvailable()) return;
     let cancelled = false;
-    (async () => {
+
+    const applySnapshot = (merged: AppSnapshot) => {
+      const current = stateRef.current;
+      if (JSON.stringify(merged.players) !== JSON.stringify(current.players)) {
+        setPlayers(merged.players);
+      }
+      if (JSON.stringify(merged.settings) !== JSON.stringify(current.settings)) {
+        setSettings(merged.settings);
+      }
+      if (JSON.stringify(merged.sessions) !== JSON.stringify(current.sessions)) {
+        setSessions(merged.sessions);
+      }
+      setActiveSession(prev => {
+        if (prev) {
+          const match = merged.sessions.find(sess => sess.id === prev.id);
+          if (match) return match;
+        }
+        return findActiveSession(merged.sessions);
+      });
+    };
+
+    const syncFromRemote = async () => {
+      if (cancelled) return;
       const result = await fetchCloudSnapshot();
       if (cancelled || !result.available) return;
 
-      if (result.snapshot) {
-        const merged = mergeSnapshots(
-          initialSnapshotRef.current,
-          result.snapshot,
-          hadLocalPlayersRef.current
-        );
-        setPlayers(merged.players);
-        setSettings(merged.settings);
-        setSessions(merged.sessions);
-        setActiveSession(prev => {
-          if (prev) {
-            const match = merged.sessions.find(sess => sess.id === prev.id);
-            if (match) return match;
-          }
-          return merged.sessions.length > 0 ? merged.sessions[0] : null;
-        });
+      if (!cloudSyncEnabledRef.current) {
+        cloudSyncEnabledRef.current = true;
+        setCloudSyncEnabled(true);
       }
-      setCloudSyncEnabled(true);
-    })();
+
+      const local = stateRef.current;
+      const remote = result.snapshot;
+
+      if (!remote) {
+        const localJson = snapshotJson(local);
+        if (lastSyncedJsonRef.current !== localJson) {
+          lastSyncedJsonRef.current = localJson;
+          await pushCloudSnapshot(local);
+        }
+        return;
+      }
+
+      const merged = mergeSnapshots(local, remote, hadLocalPlayersRef.current);
+      const localJson = snapshotJson(local);
+      const remoteJson = snapshotJson(remote);
+      const mergedJson = snapshotJson(merged);
+
+      if (mergedJson === remoteJson) {
+        lastSyncedJsonRef.current = remoteJson;
+        if (mergedJson !== localJson) {
+          applySnapshot(merged);
+        }
+        return;
+      }
+
+      // Local has data that is missing from or ahead of the remote store.
+      lastSyncedJsonRef.current = mergedJson;
+      if (mergedJson !== localJson) {
+        applySnapshot(merged);
+      }
+      await pushCloudSnapshot(merged);
+    };
+
+    void syncFromRemote();
+    const interval = window.setInterval(() => {
+      void syncFromRemote();
+    }, 5000);
+    const handleFocus = () => {
+      void syncFromRemote();
+    };
+    const handleOnline = () => {
+      void syncFromRemote();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void syncFromRemote();
+      }
+    };
+
+    window.addEventListener('focus', handleFocus);
+    window.addEventListener('online', handleOnline);
+    document.addEventListener('visibilitychange', handleVisibility);
     return () => {
       cancelled = true;
+      window.clearInterval(interval);
+      window.removeEventListener('focus', handleFocus);
+      window.removeEventListener('online', handleOnline);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -66,11 +151,14 @@ export function App() {
     saveSessions(sessions);
   }, [sessions]);
 
-  // Debounced push to GitHub-backed store when available
+  // Debounced push to GitHub-backed store when local state changes
   useEffect(() => {
     if (!cloudSyncEnabled) return;
     const snapshot: AppSnapshot = { players, settings, sessions };
+    const json = snapshotJson(snapshot);
+    if (json === lastSyncedJsonRef.current) return;
     const timer = setTimeout(() => {
+      lastSyncedJsonRef.current = json;
       void pushCloudSnapshot(snapshot);
     }, 800);
     return () => clearTimeout(timer);

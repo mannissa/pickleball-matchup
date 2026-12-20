@@ -22,13 +22,12 @@ Single-page, mobile-first pickleball doubles organizer (React 19 + TypeScript 6 
 ## Architecture
 
 - `src/main.tsx` → `src/App.tsx` → `src/components/AppContent.tsx`.
-- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession` and persists each via `useEffect` to `localStorage`. `activeSession` is derived from `sessions[0]` on load.
+- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession` and persists each via `useEffect` to `localStorage`. On initial load, `activeSession` only selects an unfinished session (completed sessions stay in History).
 - `AppContent.tsx` (~1000 lines) is a single component holding all tabs (session, players, standings, history, settings), modals, and handlers. UI and business logic changes often touch this one file.
 - `src/utils/rotations.ts` holds pure scheduling/stats logic:
   - `generateSocialRound`: prioritizes players with most sits, then greedily avoids repeat partners/opponents (partially randomized on ties).
-  - `generateTournamentSeedingRound`: delegates to `generateSocialRound`, then sets `mode: 'tournament'`.
-  - `computeTournamentStandings`: ranks by wins desc → pointDiff desc → pointsFor desc → fewer games played.
-  - `generateBracketRounds`: needs ≥8 players and ≥2 courts for `Championship Semifinals`, otherwise builds a single `Championship Final`; honors `TournamentSettings.bracketFormat`.
+  - `computePlayerStats`: per-player games/wins/losses/points/sits from completed matches.
+  - `isSessionFinished`: returns true when a session is marked complete or all scheduled matches have final scores.
 - `src/utils/storage.ts`: `STORAGE_KEYS` uses versioned `pb_*_v1` keys; keep keys stable or add migration logic. `loadPlayers()` returns 12 `DEFAULT_PLAYERS` when storage is missing or the stored array is empty.
 - `src/utils/index.ts` is a barrel re-export, but most imports go directly to `rotations.ts` / `storage.ts`.
-- `src/types/index.ts` contains all domain types (`Player`, `Round`, `SessionState`, `TournamentSettings`, `AppSettings`, etc.); update it alongside logic/schema changes.
+- `src/types/index.ts` contains all domain types (`Player`, `Round`, `SessionState`, `AppSettings`, etc.); update it alongside logic/schema changes.

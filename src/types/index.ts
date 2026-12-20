@@ -19,18 +19,12 @@ export interface Match {
   score?: MatchScore;
 }
 
-export type PlayMode = 'social' | 'tournament';
-
-export type TournamentPhase = 'seeding' | 'bracket' | 'completed';
-
 export interface Round {
   id: string;
   roundNumber: number;
   matches: Match[];
   sittingOut: string[]; // player IDs
   timestamp: number;
-  mode: PlayMode;
-  stageName?: string; // e.g. "Seeding Round 1", "Championship Semifinal", "Finals"
 }
 
 export interface PlayerStats {
@@ -45,7 +39,6 @@ export interface PlayerStats {
   pointsAgainst: number;
   pointDiff: number;
   sitsCount: number;
-  seedRank?: number;
 }
 
 export interface HistoricalPlayerRecord {
@@ -60,29 +53,18 @@ export interface HistoricalPlayerRecord {
   lastPlayed: number;
 }
 
-export interface TournamentSettings {
-  seedingRoundsTarget: number; // e.g. 3 rounds
-  useHistoricalSeeding: boolean;
-  targetScore: number; // e.g. 11
-  winByTwo: boolean;
-  bracketFormat: 'balanced_pairs' | 'top_vs_top'; // balanced (1&4 vs 2&3) or top pair (1&2 vs 3&4)
-}
-
 export interface SessionState {
   id: string;
   createdAt: number;
   name: string;
-  mode: PlayMode;
   numCourts: number;
+  targetScore?: number; // 11, 15, or 21; defaults to 11 for older sessions
   rounds: Round[];
-  tournamentPhase?: TournamentPhase;
-  tournamentSettings: TournamentSettings;
-  completed?: boolean; // true once the user/tournament finishes the session
+  completed?: boolean; // true once the user finishes the session
 }
 
 export interface AppSettings {
   sunlightMode: boolean; // Ultra high-contrast outdoor mode
   soundEnabled: boolean;
   defaultCourts: number;
-  defaultTargetScore: number;
 }

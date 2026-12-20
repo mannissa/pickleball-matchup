@@ -1,6 +1,6 @@
 # Pickleball Matchup — Project Summary
 
-Mobile-first single-page app for organizing pickleball doubles sessions (social mixers and tournaments). React 19 + TypeScript 6 + Vite 8 + Tailwind v4. State is persisted in browser `localStorage` and optionally synced to a GitHub-backed text store via `/api/store` (see `docs/github-store.md`).
+Mobile-first single-page app for organizing pickleball doubles sessions with fair rotations. React 19 + TypeScript 6 + Vite 8 + Tailwind v4. State is persisted in browser `localStorage` and optionally synced to a GitHub-backed text store via `/api/store` (see `docs/github-store.md`).
 
 ## Commands
 - `npm run dev` — Vite dev server
@@ -11,27 +11,28 @@ Mobile-first single-page app for organizing pickleball doubles sessions (social 
 
 ## Architecture
 - `src/main.tsx` → `src/App.tsx` → `src/components/AppContent.tsx` (~1000 lines, all tabs/UI/handlers).
-- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession`; persists via `useEffect` to `localStorage` and syncs to `/api/store` when configured.
+- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession`; persists via `useEffect` to `localStorage` and syncs to `/api/store` when configured (initial pull, 5s polling + focus/visibility/online refresh, debounced pushes, no-store caching). On initial load, `activeSession` only selects an unfinished session; completed sessions stay in History and no previous-session stats show on first open.
 - `src/utils/cloudStore.ts` — GitHub cloud sync client: fetch/merge/push snapshot; `api/store.ts` — generic Vercel function for GitHub Contents API text storage (GET/PUT/DELETE, `?history=1`).
-- `src/types/index.ts` — domain types. `MatchScore` scores are optional (`undefined` = TBD); `completed = both scores entered`. `SessionState.completed` marks explicitly finished sessions.
+- `src/types/index.ts` — domain types. `MatchScore` scores are optional (`undefined` = TBD); `completed = both scores entered`. `SessionState.completed` marks explicitly finished sessions; `SessionState.targetScore` stores 11/15/21 (default 11).
 - `src/utils/rotations.ts` — pure logic:
   - `generateSocialRound`: prioritizes players with most sits, greedily avoids repeat partners/opponents.
-  - `generateTournamentSeedingRound`: social round with `mode: 'tournament'`.
-  - `computePlayerStats` / `computeTournamentStandings` (sort: wins → pointDiff → pointsFor).
-  - `generateBracketRounds`: ≥8 players + ≥2 courts → semifinals/final, else single final; honors `bracketFormat`.
+  - `computePlayerStats`: wins/losses/points/sits stats per player.
+  - `isSessionFinished`: true when session is marked complete or every scheduled match has a final score.
 - `src/utils/storage.ts` — localStorage keys `pb_players_v1`, `pb_settings_v1`, `pb_sessions_v1`, `pb_history_v1`. `loadSessions` migrates legacy `0-0` incomplete scores to TBD. `playSound` uses Web Audio API.
 - `src/utils/index.ts` — barrel re-exports (mostly unused; imports go direct).
 
 ## Tabs / Behavior
-- **Courts (active session)**
-  - Session creation pre-generates schedule: social queues enough rounds for 5 upcoming matches and a `useEffect` tops up rounds as scores are logged; tournament generates all seeding + bracket rounds upfront.
-  - Social: **Logged Scores** (completed matches grouped by round with resting players) + **Upcoming Matches** (next 5, grouped by round with resting players).
-  - Tournament: full schedule of all matches grouped by round with resting players.
+Bottom navigation order: **Players**, **Matches**, (**Standings** only when a session is active), **History**, **Settings**.
+
+- **Players** — starts here when there is no active session. Shows **Choose Players for Next Session** at the top (selected players alphabetically; Select All / Clear) and the **All Players** running list underneath (alphabetical plain list persisted across sessions; add single/batch, tap a row to toggle next-session selection, X to remove; duplicates are prevented case-insensitively). New players are selected for the next session by default. Current-session game stats appear only while a session is active.
+- **Matches (active session)**
+  - New session modal lets you pick the session name, number of courts, and target score (`11`, `15`, or `21`, default `11`, stored as `SessionState.targetScore`). The active session header shows the target score.
+  - Session creation pre-generates enough rounds for 5 upcoming matches and a `useEffect` tops up rounds as scores are logged.
+  - **Logged Scores** (completed matches grouped by round with resting players) + **Upcoming Matches** (next 5, grouped by round with resting players).
   - Scores are direct inline text inputs (blank/TBD placeholder, no leading zero, digits only). `ScoreInput` keeps local draft and commits on blur/Enter. Entering both scores marks match Final; clearing one returns it to upcoming.
-  - No Generate Next Round button. `Finish Session` marks session completed. Session summary shows Rank, `W-L | point diff`, Win %.
-- **Players** — add single/batch, active toggle, delete; shows current-session game stats.
-- **Standings** — active-session leaderboard table.
-- **History** — only finished/completed sessions (active in-progress excluded). Collapsed card: mode, date, name, winner (top rank), # people, # courts, # played games. `Show More`/`Show Less` expands session stats table + played-games breakdown (skips unplayed matches). Trash button deletes a session after a confirmation modal.
+  - No Generate Next Round button. `Finish Session` marks the session completed, clears the active session, shows a session summary popup (players, games, target score, winner, standings table) with Close/X buttons, then returns the Matches tab to the empty state; finished session stats remain in History.
+- **Standings** — active-session leaderboard table; the tab is hidden when there is no active session.
+- **History** — only finished/completed sessions (active in-progress excluded). Collapsed card: date, name, winner (top rank), # people, # courts, # played games. `Show More`/`Show Less` expands session stats table + played-games breakdown (skips unplayed matches). Trash button deletes a session after a confirmation modal.
 - **Settings** — sunlight high-contrast mode (CSS overrides in `src/index.css`), sound toggle.
 - Tailwind v4 via `@tailwindcss/vite`; no `tailwind.config.*`; global styles/tokens in `src/index.css`.
 
@@ -39,4 +40,5 @@ Mobile-first single-page app for organizing pickleball doubles sessions (social 
 - `tsconfig` has `verbatimModuleSyntax` (use `import type`), `erasableSyntaxOnly`, `noUnusedLocals/Parameters`.
 - Keep `STORAGE_KEYS` stable or add migration.
 - `docs/github-store.md` — GitHub-backed generic text store API setup, env vars, and usage.
+- `public/pickleball-hero.jpg` — landing-page photo, “Pickleball balls” by E is for Ian, CC BY-SA 4.0, via Wikimedia Commons.
 - Docs: this file + `AGENTS.md` (agent instructions).

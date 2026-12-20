@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react';
-import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, UserCheck, UserX, X } from 'lucide-react';
-import type { Player, PlayMode, Match, Round, SessionState, AppSettings } from '../types';
-import { computePlayerStats, generateSocialRound, generateTournamentSeedingRound, computeTournamentStandings, generateBracketRounds } from '../utils/rotations';
+import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X } from 'lucide-react';
+import type { Player, Match, Round, SessionState, AppSettings } from '../types';
+import { computePlayerStats, generateSocialRound, isSessionFinished } from '../utils/rotations';
 import { playSound } from '../utils/storage';
 
 interface AppProps {
@@ -13,6 +13,10 @@ interface AppProps {
   setSessions: React.Dispatch<React.SetStateAction<SessionState[]>>;
   activeSession: SessionState | null;
   setActiveSession: React.Dispatch<React.SetStateAction<SessionState | null>>;
+}
+
+function normalizePlayerName(name: string): string {
+  return name.trim().toLowerCase();
 }
 
 function ScoreInput({
@@ -70,53 +74,84 @@ export function AppContent({
   const [activeTab, setActiveTab] = useState<'session' | 'players' | 'standings' | 'history' | 'settings'>(
     activeSession ? 'session' : 'players'
   );
+  const [lastActiveSessionId, setLastActiveSessionId] = useState<string | null>(
+    activeSession?.id ?? null
+  );
+  const currentActiveSessionId = activeSession?.id ?? null;
+  if (currentActiveSessionId !== lastActiveSessionId) {
+    setLastActiveSessionId(currentActiveSessionId);
+    if (currentActiveSessionId && lastActiveSessionId === null && activeTab === 'players') {
+      setActiveTab('session');
+    }
+  }
 
   // New player input state
   const [newPlayerName, setNewPlayerName] = useState('');
   const [batchNames, setBatchNames] = useState('');
   const [showBatchModal, setShowBatchModal] = useState(false);
+  const [playerAddError, setPlayerAddError] = useState('');
+  const [batchAddError, setBatchAddError] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
+  const [finishedSession, setFinishedSession] = useState<SessionState | null>(null);
 
   // New session modal state
   const [showNewSessionModal, setShowNewSessionModal] = useState(false);
   const [sessionNameInput, setSessionNameInput] = useState('Pickleball Session ' + new Date().toLocaleDateString());
-  const [sessionModeInput, setSessionModeInput] = useState<PlayMode>('social');
   const getDefaultCourtCount = () =>
     Math.max(1, Math.floor(players.filter(p => p.active).length / 4));
 
   const [numCourtsInput, setNumCourtsInput] = useState<number>(() => getDefaultCourtCount());
-  const [targetScoreInput, setTargetScoreInput] = useState<number>(settings.defaultTargetScore);
-  const [seedingRoundsInput, setSeedingRoundsInput] = useState<number>(3);
+  const [targetScoreInput, setTargetScoreInput] = useState<number>(11);
 
   const openNewSessionModal = () => {
     setNumCourtsInput(getDefaultCourtCount());
+    setTargetScoreInput(11);
     setShowNewSessionModal(true);
   };
 
   // Add single player
   const handleAddPlayer = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newPlayerName.trim()) return;
+    const name = newPlayerName.trim();
+    if (!name) return;
+    if (players.some(p => normalizePlayerName(p.name) === normalizePlayerName(name))) {
+      setPlayerAddError(`${name} is already in the list.`);
+      return;
+    }
     const newPlayer: Player = {
       id: 'p_' + Date.now() + Math.random().toString(36).substring(2, 6),
-      name: newPlayerName.trim(),
+      name,
       active: true,
       createdAt: Date.now(),
     };
     setPlayers(prev => [...prev, newPlayer]);
     setNewPlayerName('');
+    setPlayerAddError('');
     playSound('beep', settings.soundEnabled);
   };
 
-  // Add batch players (one per line)
+  // Add batch players (one per line), skipping duplicates already in the list or repeated in the batch
   const handleBatchAdd = (e: React.FormEvent) => {
     e.preventDefault();
     if (!batchNames.trim()) return;
     const lines = batchNames.split('\n').map(l => l.trim()).filter(Boolean);
     if (lines.length === 0) return;
 
-    const added: Player[] = lines.map((name, i) => ({
+    const existingNames = new Set(players.map(p => normalizePlayerName(p.name)));
+    const uniqueNames = lines.filter(name => {
+      const key = normalizePlayerName(name);
+      if (existingNames.has(key)) return false;
+      existingNames.add(key);
+      return true;
+    });
+
+    if (uniqueNames.length === 0) {
+      setBatchAddError('All entered players are already in the list.');
+      return;
+    }
+
+    const added: Player[] = uniqueNames.map((name, i) => ({
       id: 'p_' + Date.now() + '_' + i,
       name,
       active: true,
@@ -125,12 +160,17 @@ export function AppContent({
 
     setPlayers(prev => [...prev, ...added]);
     setBatchNames('');
+    setBatchAddError('');
     setShowBatchModal(false);
     playSound('success', settings.soundEnabled);
   };
 
   const togglePlayerActive = (id: string) => {
     setPlayers(prev => prev.map(p => p.id === id ? { ...p, active: !p.active } : p));
+  };
+
+  const setAllPlayersActive = (active: boolean) => {
+    setPlayers(prev => prev.map(p => ({ ...p, active })));
   };
 
   const deletePlayer = (id: string) => {
@@ -144,50 +184,25 @@ export function AppContent({
       id: 'sess_' + Date.now(),
       createdAt: Date.now(),
       name: sessionNameInput.trim() || 'Pickleball Session',
-      mode: sessionModeInput,
       numCourts: numCourtsInput,
+      targetScore: targetScoreInput,
       rounds: [],
-      tournamentPhase: sessionModeInput === 'tournament' ? 'seeding' : undefined,
-      tournamentSettings: {
-        seedingRoundsTarget: seedingRoundsInput,
-        useHistoricalSeeding: false,
-        targetScore: targetScoreInput,
-        winByTwo: true,
-        bracketFormat: 'balanced_pairs',
-      },
     };
 
-    // Generate rounds automatically (social: enough for the next 5 matches; tournament: full schedule)
+    // Generate enough rounds to keep the next 5 matches queued
     const active = players.filter(p => p.active);
     if (active.length >= 4) {
-      if (sessionModeInput === 'social') {
-        const currentRounds: Round[] = [];
-        let totalMatches = 0;
-        let rNum = 1;
-        while (totalMatches < 5) {
-          const round = generateSocialRound(players, numCourtsInput, currentRounds, rNum);
-          if (round.matches.length === 0) break;
-          currentRounds.push(round);
-          totalMatches += round.matches.length;
-          rNum++;
-        }
-        newSession.rounds = currentRounds;
-      } else {
-        // Tournament mode: Seeding rounds + bracket rounds
-        let currentRounds: Round[] = [];
-        const totalSeeding = seedingRoundsInput;
-        for (let rNum = 1; rNum <= totalSeeding; rNum++) {
-          const round = generateTournamentSeedingRound(players, numCourtsInput, currentRounds, rNum);          round.stageName = `Seeding Round ${rNum} of ${totalSeeding}`;
-          currentRounds.push(round);
-        }
-
-        // Generate bracket rounds immediately for full tournament schedule preview
-        const standings = computeTournamentStandings(players, currentRounds);
-        const bracketRounds = generateBracketRounds(standings, numCourtsInput, totalSeeding + 1, newSession.tournamentSettings);
-        currentRounds = [...currentRounds, ...bracketRounds];
-
-        newSession.rounds = currentRounds;
+      const currentRounds: Round[] = [];
+      let totalMatches = 0;
+      let rNum = 1;
+      while (totalMatches < 5) {
+        const round = generateSocialRound(players, numCourtsInput, currentRounds, rNum);
+        if (round.matches.length === 0) break;
+        currentRounds.push(round);
+        totalMatches += round.matches.length;
+        rNum++;
       }
+      newSession.rounds = currentRounds;
     }
 
     setSessions(prev => [newSession, ...prev]);
@@ -231,10 +246,10 @@ export function AppContent({
     const updatedSession: SessionState = {
       ...activeSession,
       completed: true,
-      tournamentPhase: activeSession.mode === 'tournament' ? 'completed' : activeSession.tournamentPhase,
     };
-    setActiveSession(updatedSession);
+    setActiveSession(null);
     setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
+    setFinishedSession(updatedSession);
     playSound('success', settings.soundEnabled);
   };
 
@@ -242,15 +257,15 @@ export function AppContent({
     const remaining = sessions.filter(s => s.id !== id);
     setSessions(remaining);
     if (activeSession?.id === id) {
-      setActiveSession(remaining.length > 0 ? remaining[0] : null);
+      setActiveSession(remaining.find(s => !isSessionFinished(s)) ?? null);
     }
     setExpandedHistoryId(prev => (prev === id ? null : prev));
     setSessionToDeleteId(null);
   };
 
-  // Keep at least 5 upcoming social matches queued as scores are logged
+  // Keep at least 5 upcoming matches queued as scores are logged
   useEffect(() => {
-    if (!activeSession || activeSession.completed || activeSession.mode !== 'social') return;
+    if (!activeSession || activeSession.completed) return;
     if (players.filter(p => p.active).length < 4) return;
 
     const remaining = activeSession.rounds.reduce(
@@ -286,13 +301,9 @@ export function AppContent({
   const activePlayersList = players.filter(p => p.active);
   const playerStats = computePlayerStats(players, activeSession?.rounds || []);
 
-  const isSessionFinished = (sess: SessionState) =>
-    sess.completed === true ||
-    (sess.rounds.length > 0 &&
-      sess.rounds.every(r => r.matches.length > 0 && r.matches.every(m => m.score?.completed)));
-
-  // Session is complete when explicitly finished or every scheduled match has a final score
-  const isSessionComplete = !!activeSession && isSessionFinished(activeSession);
+  // Active session is an unfinished session
+  const hasActiveSession = !!activeSession && !isSessionFinished(activeSession);
+  const visibleTab = activeTab === 'standings' && !hasActiveSession ? 'session' : activeTab;
 
   // History only includes past (completed) sessions, never the in-progress active session
   const historySessions = sessions.filter(isSessionFinished);
@@ -301,7 +312,13 @@ export function AppContent({
     : null;
 
   const getSessionHistorySummary = (sess: SessionState) => {
-    const sortedStats = [...computePlayerStats(players, sess.rounds)].sort((a, b) => {
+    const completedRounds = sess.rounds
+      .map(round => ({
+        ...round,
+        matches: round.matches.filter(match => match.score?.completed),
+      }))
+      .filter(round => round.matches.length > 0);
+    const sortedStats = [...computePlayerStats(players, completedRounds)].sort((a, b) => {
       if (b.wins !== a.wins) return b.wins - a.wins;
       if (b.pointDiff !== a.pointDiff) return b.pointDiff - a.pointDiff;
       return b.pointsFor - a.pointsFor;
@@ -322,6 +339,10 @@ export function AppContent({
 
     return { winner, people: playerIds.size, games, stats: playedStats };
   };
+
+  const finishedSessionSummary = finishedSession
+    ? getSessionHistorySummary(finishedSession)
+    : null;
 
   const loggedRounds = activeSession
     ? activeSession.rounds
@@ -442,7 +463,7 @@ export function AppContent({
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight leading-none">PicklePro Matchup</h1>
-              <p className="text-xs text-emerald-200">Doubles Rotation & Tournament Engine</p>
+              <p className="text-xs text-emerald-200">Doubles Rotation & Matchup Engine</p>
             </div>
           </div>
 
@@ -478,16 +499,18 @@ export function AppContent({
       {/* Main Content Area */}
       <main className="flex-1 max-w-4xl w-full mx-auto px-3 py-3 pb-20">
         {/* TAB 1: ACTIVE SESSION & COURTS */}
-        {activeTab === 'session' && (
+        {visibleTab === 'session' && (
           <div className="space-y-4">
-            {!activeSession ? (
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-8 text-center space-y-4">
-                <div className="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center mx-auto text-2xl font-bold">
-                  🏓
-                </div>
+            {!hasActiveSession ? (
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-8 text-center space-y-4">
+                <img
+                  src="/pickleball-hero.jpg"
+                  alt="Yellow perforated pickleballs"
+                  className="w-full max-w-md mx-auto h-44 sm:h-52 object-cover rounded-xl shadow-sm border border-slate-200"
+                />
                 <h2 className="text-xl font-bold text-slate-900">No Active Pickleball Session</h2>
                 <p className="text-slate-600 max-w-md mx-auto text-sm">
-                  Set up courts and start a new social mixer or tournament session with your {activePlayersList.length} active players.
+                  Set up courts and start a new session with your {activePlayersList.length} active players.
                 </p>
                 <button
                   onClick={openNewSessionModal}
@@ -497,84 +520,6 @@ export function AppContent({
                   <span>Start New Session</span>
                 </button>
               </div>
-            ) : isSessionComplete ? (
-              /* SESSION SUMMARY */
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-4 animate-in fade-in">
-                <div className="text-center space-y-2">
-                  <div className="w-16 h-16 bg-amber-100 text-amber-600 rounded-full flex items-center justify-center mx-auto text-3xl shadow">
-                    🏆
-                  </div>
-                  <h2 className="text-xl font-black text-slate-900">Session Completed!</h2>
-                  <p className="text-slate-600 text-sm">Here is the final summary and standings for {activeSession.name}</p>
-                </div>
-
-                {/* Final Standings Summary */}
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse">
-                    <thead>
-                      <tr className="border-b border-slate-200 text-xs font-bold text-slate-500 uppercase">
-                        <th className="py-2 px-2">Rank</th>
-                        <th className="py-2 px-2">Player</th>
-                        <th className="py-2 px-2 text-center">W-L | Point Diff</th>
-                        <th className="py-2 px-2 text-center">Win %</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100 text-sm">
-                      {[...playerStats]
-                        .sort((a, b) => {
-                          if (b.wins !== a.wins) return b.wins - a.wins;
-                          if (b.pointDiff !== a.pointDiff) return b.pointDiff - a.pointDiff;
-                          return b.pointsFor - a.pointsFor;
-                        })
-                        .map((row, idx) => (
-                          <tr key={row.playerId} className="hover:bg-slate-50/80">
-                            <td className="py-2 px-2">
-                              <span
-                                className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-black ${
-                                  idx === 0
-                                    ? 'bg-amber-400 text-amber-950 shadow'
-                                    : idx === 1
-                                    ? 'bg-slate-300 text-slate-800'
-                                    : idx === 2
-                                    ? 'bg-amber-700/30 text-amber-900'
-                                    : 'bg-slate-100 text-slate-600'
-                                }`}
-                              >
-                                {idx + 1}
-                              </span>
-                            </td>
-                            <td className="py-2 px-2 font-bold text-slate-900">{row.name}</td>
-                            <td className="py-2 px-2 text-center font-bold">
-                              <span className="text-emerald-700">{row.wins}-{row.losses}</span>
-                              <span className="text-slate-400 mx-2">|</span>
-                              <span
-                                className={
-                                  row.pointDiff > 0
-                                    ? 'text-emerald-600'
-                                    : row.pointDiff < 0
-                                    ? 'text-rose-600'
-                                    : 'text-slate-500'
-                                }
-                              >
-                                {row.pointDiff > 0 ? `+${row.pointDiff}` : row.pointDiff}
-                              </span>
-                            </td>
-                            <td className="py-2 px-2 text-center text-slate-800 font-black">{row.winRate}%</td>
-                          </tr>
-                        ))}
-                    </tbody>
-                  </table>
-                </div>
-
-                <div className="flex justify-center pt-2">
-                  <button
-                    onClick={() => setActiveSession(null)}
-                    className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition"
-                  >
-                    Start New Session
-                  </button>
-                </div>
-              </div>
             ) : (
               <div className="space-y-4">
                 {/* Session Header Card */}
@@ -582,15 +527,15 @@ export function AppContent({
                   <div>
                     <div className="flex items-center space-x-2">
                       <span className="px-2 py-0.5 rounded-full text-xs font-bold uppercase tracking-wide bg-lime-400 text-emerald-950">
-                        {activeSession.mode} {activeSession.tournamentPhase ? `(${activeSession.tournamentPhase})` : ''}
+                        Session
                       </span>
-                      <span className="text-emerald-300 text-sm">Courts: {activeSession.numCourts}</span>
+                      <span className="text-emerald-300 text-sm">
+                        Courts: {activeSession.numCourts} • Play to {activeSession.targetScore ?? 11}
+                      </span>
                     </div>
                     <h2 className="text-xl font-black mt-0.5 text-white">{activeSession.name}</h2>
                     <p className="text-emerald-200 text-xs mt-0.5">
-                      {activeSession.mode === 'social'
-                        ? `${loggedMatchesCount} scores logged • ${upcomingMatches.length} matches upcoming • ${activePlayersList.length} Active Players`
-                        : `${activeSession.rounds.length} Rounds Scheduled • ${activePlayersList.length} Active Players`}
+                      {`${loggedMatchesCount} scores logged • ${upcomingMatches.length} matches upcoming • ${activePlayersList.length} Active Players`}
                     </p>
                   </div>
 
@@ -604,204 +549,250 @@ export function AppContent({
                   </div>
                 </div>
 
-                {activeSession.mode === 'social' ? (
-                  <div className="space-y-4">
-                    {/* Logged Scores */}
-                    <div className="space-y-2.5">
-                      <div className="flex justify-between items-center">
-                        <h3 className="text-lg font-bold text-slate-900">Logged Scores</h3>
-                        <span className="text-xs text-slate-500 font-medium">{loggedMatchesCount} logged</span>
+                <div className="space-y-4">
+                  {/* Logged Scores */}
+                  <div className="space-y-2.5">
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-bold text-slate-900">Logged Scores</h3>
+                      <span className="text-xs text-slate-500 font-medium">{loggedMatchesCount} logged</span>
+                    </div>
+                    {loggedRounds.length === 0 ? (
+                      <div className="bg-white rounded-2xl border border-slate-200 p-4 text-center text-sm text-slate-500">
+                        No scores logged yet. Enter scores for the upcoming matches below.
                       </div>
-                      {loggedRounds.length === 0 ? (
-                        <div className="bg-white rounded-2xl border border-slate-200 p-4 text-center text-sm text-slate-500">
-                          No scores logged yet. Enter scores for the upcoming matches below.
+                    ) : (
+                      loggedRounds.map(({ round, matches }) => (
+                        <div key={round.id} className="bg-white rounded-2xl p-4 border border-slate-200">
+                          <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
+                            <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
+                              Round {round.roundNumber}
+                            </span>
+                            <span className="text-xs text-slate-500 font-medium">✅ Completed</span>
+                          </div>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                            {matches.map(match => renderMatchCard(round, match))}
+                          </div>
+                          {renderSittingOut(round)}
                         </div>
-                      ) : (
-                        loggedRounds.map(({ round, matches }) => (
+                      ))
+                    )}
+                  </div>
+
+                  {/* Next 5 Upcoming Matches */}
+                  <div className="space-y-2.5">
+                    <div className="flex justify-between items-center">
+                      <h3 className="text-lg font-bold text-slate-900">Upcoming Matches</h3>
+                      <span className="text-xs text-slate-500 font-medium">
+                        Next {nextUpcomingMatches.length} of {upcomingMatches.length}
+                      </span>
+                    </div>
+                    {nextUpcomingMatches.length === 0 ? (
+                      <div className="bg-white rounded-2xl border border-slate-200 p-4 text-center text-sm text-slate-500">
+                        No upcoming matches. Finish the session to see the summary.
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {upcomingRoundGroups.map(({ round, matches }) => (
                           <div key={round.id} className="bg-white rounded-2xl p-4 border border-slate-200">
                             <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
                               <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
                                 Round {round.roundNumber}
                               </span>
-                              <span className="text-xs text-slate-500 font-medium">✅ Completed</span>
+                              <span className="text-xs text-slate-500 font-medium">⏳ Upcoming</span>
                             </div>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                               {matches.map(match => renderMatchCard(round, match))}
                             </div>
                             {renderSittingOut(round)}
                           </div>
-                        ))
-                      )}
-                    </div>
-
-                    {/* Next 5 Upcoming Matches */}
-                    <div className="space-y-2.5">
-                      <div className="flex justify-between items-center">
-                        <h3 className="text-lg font-bold text-slate-900">Upcoming Matches</h3>
-                        <span className="text-xs text-slate-500 font-medium">
-                          Next {nextUpcomingMatches.length} of {upcomingMatches.length}
-                        </span>
+                        ))}
                       </div>
-                      {nextUpcomingMatches.length === 0 ? (
-                        <div className="bg-white rounded-2xl border border-slate-200 p-4 text-center text-sm text-slate-500">
-                          No upcoming matches. Finish the session to see the summary.
-                        </div>
-                      ) : (
-                        <div className="space-y-4">
-                          {upcomingRoundGroups.map(({ round, matches }) => (
-                            <div key={round.id} className="bg-white rounded-2xl p-4 border border-slate-200">
-                              <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
-                                <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
-                                  Round {round.roundNumber}
-                                </span>
-                                <span className="text-xs text-slate-500 font-medium">⏳ Upcoming</span>
-                              </div>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                {matches.map(match => renderMatchCard(round, match))}
-                              </div>
-                              {renderSittingOut(round)}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    )}
                   </div>
-                ) : (
-                  /* Tournament: full schedule of all matches */
-                  <div className="space-y-4">
-                    {activeSession.rounds.map(round => {
-                      const roundComplete = round.matches.length > 0 && round.matches.every(m => m.score?.completed);
-                      const roundStarted = round.matches.some(
-                        m => m.score?.completed || (m.score?.team1Score || 0) + (m.score?.team2Score || 0) > 0
-                      );
-
-                      return (
-                        <div
-                          key={round.id}
-                          className={`rounded-2xl p-4 border transition ${
-                            roundComplete
-                              ? 'bg-white border-slate-200 opacity-90'
-                              : roundStarted
-                              ? 'bg-white border-emerald-500 shadow-md ring-2 ring-emerald-500/20'
-                              : 'bg-slate-50/80 border-slate-200'
-                          }`}
-                        >
-                          <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
-                            <div className="flex items-center space-x-2">
-                              <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
-                                Round {round.roundNumber}
-                              </span>
-                              {round.stageName && (
-                                <span className="text-xs bg-teal-100 text-teal-800 px-2 py-1 rounded-md font-semibold">
-                                  {round.stageName}
-                                </span>
-                              )}
-                            </div>
-                            <span className="text-xs text-slate-500 font-medium">
-                              {roundComplete ? '✅ Completed' : roundStarted ? '🟢 In Progress' : '⏳ Upcoming'}
-                            </span>
-                          </div>
-
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            {round.matches.map(match => renderMatchCard(round, match))}
-                          </div>
-
-                          {/* Sitting Out Players Box */}
-                          {renderSittingOut(round)}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                </div>
               </div>
             )}
           </div>
         )}
 
-        {/* TAB 2: PLAYERS MANAGEMENT */}
-        {activeTab === 'players' && (
-          <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
-              <div>
-                <h2 className="text-xl font-bold text-slate-900">Player Roster ({players.length})</h2>
-                <p className="text-slate-500 text-xs">
-                  {activePlayersList.length} available for upcoming round rotation
-                </p>
-              </div>
-
-              <div className="flex items-center space-x-2 w-full sm:w-auto">
-                <button
-                  onClick={() => setShowBatchModal(true)}
-                  className="flex-1 sm:flex-none px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-xl text-sm transition"
-                >
-                  Batch Add
-                </button>
-              </div>
-            </div>
-
-            {/* Add Player Form */}
-            <form onSubmit={handleAddPlayer} className="flex gap-2">
-              <input
-                type="text"
-                value={newPlayerName}
-                onChange={e => setNewPlayerName(e.target.value)}
-                placeholder="Enter player name (e.g. Chris P.)"
-                className="flex-1 bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-              />
-              <button
-                type="submit"
-                className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition flex items-center space-x-1"
-              >
-                <Plus className="w-5 h-5" />
-                <span className="hidden sm:inline">Add Player</span>
-              </button>
-            </form>
-
-            {/* Players List Grid */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-              {players.map(player => {
-                const stats = playerStats.find(s => s.playerId === player.id);
-                return (
-                  <div
-                    key={player.id}
-                    className={`card-contrast p-3 rounded-2xl border transition flex items-center justify-between ${
-                      player.active ? 'bg-white border-slate-200 shadow-2xs' : 'bg-slate-50 border-slate-200 opacity-60'
-                    }`}
-                  >
-                    <div className="flex items-center space-x-3">
-                      <button
-                        onClick={() => togglePlayerActive(player.id)}
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center transition ${
-                          player.active ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-500'
-                        }`}
-                        title={player.active ? 'Active (Click to Bench)' : 'Benched (Click to Activate)'}
-                      >
-                        {player.active ? <UserCheck className="w-5 h-5" /> : <UserX className="w-5 h-5" />}
-                      </button>
-                      <div>
-                        <h4 className="font-bold text-slate-900 text-sm">{player.name}</h4>
-                        <p className="text-xs text-slate-500">
-                          {stats ? `${stats.gamesPlayed} games • ${stats.wins}W-${stats.losses}L` : '0 games'}
-                        </p>
-                      </div>
-                    </div>
-
+        {/* PLAYERS MANAGEMENT */}
+        {visibleTab === 'players' && (() => {
+          const sortedPlayers = [...players].sort((a, b) =>
+            a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+          );
+          const nextSessionPlayers = sortedPlayers.filter(p => p.active);
+          return (
+            <div className="space-y-4">
+              {/* Choose players for next session */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-lg font-bold text-slate-900">Choose Players for Next Session</h3>
+                    <p className="text-xs text-slate-500">
+                      {nextSessionPlayers.length} of {players.length} selected
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2">
                     <button
-                      onClick={() => deletePlayer(player.id)}
-                      className="p-2 text-slate-400 hover:text-rose-600 rounded-lg transition"
-                      title="Delete Player"
+                      type="button"
+                      onClick={() => setAllPlayersActive(true)}
+                      disabled={players.length === 0}
+                      className="px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold transition"
                     >
-                      <Trash2 className="w-4 h-4" />
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAllPlayersActive(false)}
+                      disabled={players.length === 0}
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 border border-slate-200 rounded-xl text-xs font-bold transition"
+                    >
+                      Clear
                     </button>
                   </div>
-                );
-              })}
+                </div>
+
+                {nextSessionPlayers.length === 0 ? (
+                  <p className="text-sm text-slate-500 text-center py-4">
+                    {players.length === 0
+                      ? 'Add players below to choose who\'s playing next.'
+                      : 'No players selected yet. Tap players in All Players below to add them.'}
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
+                    {nextSessionPlayers.map(player => {
+                      const stats = activeSession ? playerStats.find(s => s.playerId === player.id) : undefined;
+                      return (
+                        <button
+                          key={player.id}
+                          type="button"
+                          onClick={() => togglePlayerActive(player.id)}
+                          aria-pressed="true"
+                          title={`Remove ${player.name} from next session`}
+                          className="card-contrast p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 bg-emerald-50 border-emerald-500 shadow-2xs"
+                        >
+                          <div className="min-w-0">
+                            <h4 className="font-bold text-slate-900 text-sm truncate">{player.name}</h4>
+                            {stats && (
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                {`${stats.gamesPlayed} games • ${stats.wins}W-${stats.losses}L`}
+                              </p>
+                            )}
+                          </div>
+                          <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition bg-emerald-600 text-white">
+                            <Check className="w-4 h-4" />
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* All Players: running list */}
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
+                  <div>
+                    <h2 className="text-xl font-bold text-slate-900">All Players ({players.length})</h2>
+                    <p className="text-slate-500 text-xs">
+                      Running list of everyone you've added, saved for future sessions.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center space-x-2 w-full sm:w-auto">
+                    <button
+                      onClick={() => {
+                        setBatchAddError('');
+                        setShowBatchModal(true);
+                      }}
+                      className="flex-1 sm:flex-none px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold rounded-xl text-sm transition"
+                    >
+                      Batch Add
+                    </button>
+                  </div>
+                </div>
+
+                {/* Add Player Form */}
+                <form onSubmit={handleAddPlayer} className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newPlayerName}
+                      onChange={e => {
+                        setNewPlayerName(e.target.value);
+                        if (playerAddError) setPlayerAddError('');
+                      }}
+                      placeholder="Enter player name (e.g. Chris P.)"
+                      className="flex-1 bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+                    />
+                    <button
+                      type="submit"
+                      className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition flex items-center space-x-1"
+                    >
+                      <Plus className="w-5 h-5" />
+                      <span className="hidden sm:inline">Add Player</span>
+                    </button>
+                  </div>
+                  {playerAddError && (
+                    <p className="text-xs font-semibold text-rose-600">{playerAddError}</p>
+                  )}
+                </form>
+
+                {sortedPlayers.length === 0 ? (
+                  <p className="text-sm text-slate-500 text-center py-3">
+                    Add players to build your running list.
+                  </p>
+                ) : (
+                  <ul className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+                    {sortedPlayers.map(player => (
+                      <li
+                        key={player.id}
+                        className="flex items-center justify-between gap-2 px-3 py-2.5 bg-white"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => togglePlayerActive(player.id)}
+                          aria-pressed={player.active}
+                          title={
+                            player.active
+                              ? `Remove ${player.name} from next session`
+                              : `Add ${player.name} to next session`
+                          }
+                          className="flex items-center gap-2.5 min-w-0 text-left flex-1"
+                        >
+                          <span
+                            className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border transition ${
+                              player.active
+                                ? 'bg-emerald-600 border-emerald-600 text-white'
+                                : 'bg-white border-slate-300 text-transparent'
+                            }`}
+                          >
+                            <Check className="w-3.5 h-3.5" />
+                          </span>
+                          <span className="card-contrast font-semibold text-slate-900 text-sm truncate">
+                            {player.name}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deletePlayer(player.id)}
+                          className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition"
+                          title={`Remove ${player.name}`}
+                          aria-label={`Remove ${player.name}`}
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* TAB 3: STANDINGS & LEADERBOARD */}
-        {activeTab === 'standings' && (
+        {visibleTab === 'standings' && (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
               <div className="flex justify-between items-center mb-4">
@@ -814,7 +805,11 @@ export function AppContent({
                 </span>
               </div>
 
-              {playerStats.length === 0 ? (
+              {!hasActiveSession ? (
+                <p className="text-center py-8 text-slate-500">
+                  Start a session to view standings and stats.
+                </p>
+              ) : playerStats.length === 0 ? (
                 <p className="text-center py-8 text-slate-500">No match data recorded yet.</p>
               ) : (
                 <div className="overflow-x-auto">
@@ -880,7 +875,7 @@ export function AppContent({
         )}
 
         {/* TAB 4: HISTORY */}
-        {activeTab === 'history' && (
+        {visibleTab === 'history' && (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
               <h2 className="text-xl font-bold text-slate-900 mb-4 flex items-center space-x-2">
@@ -908,7 +903,7 @@ export function AppContent({
                           <div className="space-y-1">
                             <div className="flex items-center space-x-2">
                               <span className="text-xs bg-emerald-100 text-emerald-800 font-bold px-2 py-0.5 rounded-full uppercase">
-                                {sess.mode}
+                                Completed
                               </span>
                               <span className="text-xs text-slate-500">
                                 {new Date(sess.createdAt).toLocaleDateString()}
@@ -1016,11 +1011,6 @@ export function AppContent({
                                     <span className="font-black text-xs uppercase tracking-wider text-emerald-900 bg-emerald-100 px-2 py-0.5 rounded-md">
                                       Round {round.roundNumber}
                                     </span>
-                                    {round.stageName && (
-                                      <span className="text-xs bg-teal-100 text-teal-800 px-2 py-0.5 rounded-md font-semibold">
-                                        {round.stageName}
-                                      </span>
-                                    )}
                                   </div>
                                   <div className="space-y-2">
                                     {matches.map(match => {
@@ -1074,7 +1064,7 @@ export function AppContent({
         )}
 
         {/* TAB 5: SETTINGS */}
-        {activeTab === 'settings' && (
+        {visibleTab === 'settings' && (
           <div className="space-y-4">
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 space-y-5">
               <h2 className="text-xl font-bold text-slate-900">App Preferences</h2>
@@ -1117,19 +1107,9 @@ export function AppContent({
       <nav className="bg-white border-t border-slate-200 fixed bottom-0 left-0 right-0 z-30 shadow-lg">
         <div className="max-w-4xl mx-auto flex justify-around py-1.5 px-1">
           <button
-            onClick={() => setActiveTab('session')}
-            className={`flex flex-col items-center py-1 px-2 rounded-xl transition ${
-              activeTab === 'session' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
-            }`}
-          >
-            <Play className="w-4 h-4 mb-0.5" />
-            <span className="text-[11px]">Courts</span>
-          </button>
-
-          <button
             onClick={() => setActiveTab('players')}
             className={`flex flex-col items-center py-1 px-2 rounded-xl transition ${
-              activeTab === 'players' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
+              visibleTab === 'players' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <Users className="w-4 h-4 mb-0.5" />
@@ -1137,19 +1117,31 @@ export function AppContent({
           </button>
 
           <button
-            onClick={() => setActiveTab('standings')}
+            onClick={() => setActiveTab('session')}
             className={`flex flex-col items-center py-1 px-2 rounded-xl transition ${
-              activeTab === 'standings' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
+              visibleTab === 'session' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Trophy className="w-4 h-4 mb-0.5" />
-            <span className="text-[11px]">Standings</span>
+            <Play className="w-4 h-4 mb-0.5" />
+            <span className="text-[11px]">Matches</span>
           </button>
+
+          {hasActiveSession && (
+            <button
+              onClick={() => setActiveTab('standings')}
+              className={`flex flex-col items-center py-1 px-2 rounded-xl transition ${
+                visibleTab === 'standings' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <Trophy className="w-4 h-4 mb-0.5" />
+              <span className="text-[11px]">Standings</span>
+            </button>
+          )}
 
           <button
             onClick={() => setActiveTab('history')}
             className={`flex flex-col items-center py-1 px-2 rounded-xl transition ${
-              activeTab === 'history' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
+              visibleTab === 'history' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <HistoryIcon className="w-4 h-4 mb-0.5" />
@@ -1159,7 +1151,7 @@ export function AppContent({
           <button
             onClick={() => setActiveTab('settings')}
             className={`flex flex-col items-center py-1 px-2 rounded-xl transition ${
-              activeTab === 'settings' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
+              visibleTab === 'settings' ? 'text-emerald-700 font-bold bg-emerald-50' : 'text-slate-500 hover:text-slate-800'
             }`}
           >
             <SettingsIcon className="w-4 h-4 mb-0.5" />
@@ -1167,6 +1159,130 @@ export function AppContent({
           </button>
         </div>
       </nav>
+
+      {/* MODAL: SESSION SUMMARY */}
+      {finishedSession && finishedSessionSummary && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-50 flex items-center justify-center p-3 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="session-summary-title"
+        >
+          <div className="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl space-y-4 max-h-[90vh] overflow-y-auto animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-start gap-3">
+              <div>
+                <h3
+                  id="session-summary-title"
+                  className="text-xl font-black text-slate-900 flex items-center gap-2"
+                >
+                  <Trophy className="w-5 h-5 text-amber-500" />
+                  <span>Session Summary</span>
+                </h3>
+                <p className="text-sm font-semibold text-slate-700 mt-1">{finishedSession.name}</p>
+              </div>
+              <button
+                onClick={() => setFinishedSession(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                aria-label="Close summary"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Players</p>
+                <p className="text-lg font-black text-slate-900">{finishedSessionSummary.people}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Games</p>
+                <p className="text-lg font-black text-slate-900">{finishedSessionSummary.games}</p>
+              </div>
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-2">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500">Play To</p>
+                <p className="text-lg font-black text-slate-900">{finishedSession.targetScore ?? 11}</p>
+              </div>
+            </div>
+
+            {finishedSessionSummary.stats.length === 0 ? (
+              <p className="text-center py-6 text-slate-500 text-sm">
+                No completed games in this session.
+              </p>
+            ) : (
+              <>
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-center">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Winner</p>
+                  <p className="text-lg font-black text-emerald-950">{finishedSessionSummary.winner}</p>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="border-b border-slate-200 text-[11px] font-bold text-slate-500 uppercase">
+                        <th className="py-2 px-2">Rank &amp; Player</th>
+                        <th className="py-2 px-2 text-center">Played</th>
+                        <th className="py-2 px-2 text-center">W-L</th>
+                        <th className="py-2 px-2 text-center">Diff</th>
+                        <th className="py-2 px-2 text-center">Win %</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 text-sm">
+                      {finishedSessionSummary.stats.map((row, idx) => (
+                        <tr key={row.playerId} className="hover:bg-slate-50/80">
+                          <td className="py-2 px-2 font-semibold text-slate-900">
+                            <div className="flex items-center space-x-2">
+                              <span
+                                className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold ${
+                                  idx === 0
+                                    ? 'bg-amber-400 text-amber-950'
+                                    : idx === 1
+                                    ? 'bg-slate-300 text-slate-800'
+                                    : idx === 2
+                                    ? 'bg-amber-700/30 text-amber-900'
+                                    : 'bg-slate-100 text-slate-600'
+                                }`}
+                              >
+                                {idx + 1}
+                              </span>
+                              <span>{row.name}</span>
+                            </div>
+                          </td>
+                          <td className="py-2 px-2 text-center text-slate-600">{row.gamesPlayed}</td>
+                          <td className="py-2 px-2 text-center font-bold text-emerald-700">
+                            {row.wins}-{row.losses}
+                          </td>
+                          <td
+                            className={`py-2 px-2 text-center font-bold ${
+                              row.pointDiff > 0
+                                ? 'text-emerald-600'
+                                : row.pointDiff < 0
+                                ? 'text-rose-600'
+                                : 'text-slate-500'
+                            }`}
+                          >
+                            {row.pointDiff > 0 ? `+${row.pointDiff}` : row.pointDiff}
+                          </td>
+                          <td className="py-2 px-2 text-center text-slate-700 font-semibold">
+                            {row.winRate}%
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => setFinishedSession(null)}
+              className="w-full px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition"
+            >
+              Close
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* MODAL: START NEW SESSION */}
       {showNewSessionModal && (
@@ -1191,37 +1307,6 @@ export function AppContent({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">Play Format</label>
-                <div className="grid grid-cols-2 gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setSessionModeInput('social')}
-                    className={`p-3 rounded-xl border text-left font-semibold text-sm transition ${
-                      sessionModeInput === 'social'
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                        : 'border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
-                    <div className="font-bold">Social Mixer</div>
-                    <div className="text-xs font-normal text-slate-500 mt-0.5">Unique partners & opponents, fair play time</div>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setSessionModeInput('tournament')}
-                    className={`p-3 rounded-xl border text-left font-semibold text-sm transition ${
-                      sessionModeInput === 'tournament'
-                        ? 'border-emerald-600 bg-emerald-50 text-emerald-900'
-                        : 'border-slate-200 bg-white text-slate-700'
-                    }`}
-                  >
-                    <div className="font-bold">Tournament</div>
-                    <div className="text-xs font-normal text-slate-500 mt-0.5">Seeding round-robin + playoffs</div>
-                  </button>
-                </div>
-              </div>
-
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">Number of Courts</label>
@@ -1237,7 +1322,7 @@ export function AppContent({
                 </div>
 
                 <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">Target Score</label>
+                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">Play To</label>
                   <select
                     value={targetScoreInput}
                     onChange={e => setTargetScoreInput(Number(e.target.value))}
@@ -1249,21 +1334,6 @@ export function AppContent({
                   </select>
                 </div>
               </div>
-
-              {sessionModeInput === 'tournament' && (
-                <div>
-                  <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-1">Seeding Rounds</label>
-                  <select
-                    value={seedingRoundsInput}
-                    onChange={e => setSeedingRoundsInput(Number(e.target.value))}
-                    className="w-full bg-slate-50 border border-slate-300 rounded-xl px-3 py-3 text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  >
-                    {[2, 3, 4, 5].map(n => (
-                      <option key={n} value={n}>{n} Seeding Rounds before Brackets</option>
-                    ))}
-                  </select>
-                </div>
-              )}
 
               <div className="pt-2 flex space-x-3">
                 <button
@@ -1339,7 +1409,13 @@ export function AppContent({
           <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95">
             <div className="flex justify-between items-center">
               <h3 className="text-xl font-bold text-slate-900">Batch Add Players</h3>
-              <button onClick={() => setShowBatchModal(false)} className="p-1 rounded-lg text-slate-400 hover:text-slate-600">
+              <button
+                onClick={() => {
+                  setBatchAddError('');
+                  setShowBatchModal(false);
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+              >
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1351,18 +1427,27 @@ export function AppContent({
                 </label>
                 <textarea
                   value={batchNames}
-                  onChange={e => setBatchNames(e.target.value)}
+                  onChange={e => {
+                    setBatchNames(e.target.value);
+                    if (batchAddError) setBatchAddError('');
+                  }}
                   placeholder="Alex M.&#10;Taylor S.&#10;Jordan K."
                   rows={6}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required
                 />
+                {batchAddError && (
+                  <p className="text-xs font-semibold text-rose-600 mt-1.5">{batchAddError}</p>
+                )}
               </div>
 
               <div className="flex space-x-3">
                 <button
                   type="button"
-                  onClick={() => setShowBatchModal(false)}
+                  onClick={() => {
+                    setBatchAddError('');
+                    setShowBatchModal(false);
+                  }}
                   className="flex-1 px-4 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
                 >
                   Cancel

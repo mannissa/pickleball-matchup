@@ -27,7 +27,6 @@ export const DEFAULT_SETTINGS: AppSettings = {
   sunlightMode: false,
   soundEnabled: true,
   defaultCourts: 3,
-  defaultTargetScore: 11,
 };
 
 export function loadPlayers(): Player[] {

@@ -19,6 +19,10 @@ const STORE_KEY = String(import.meta.env.VITE_STORE_KEY || '');
 const CLOUD_SYNC_ENABLED =
   !import.meta.env.DEV || String(import.meta.env.VITE_ENABLE_CLOUD_SYNC || '') === 'true';
 
+export function isCloudSyncAvailable(): boolean {
+  return CLOUD_SYNC_ENABLED;
+}
+
 function storeHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (STORE_KEY) headers['x-store-key'] = STORE_KEY;
@@ -31,7 +35,10 @@ export async function fetchCloudSnapshot(): Promise<{
 }> {
   if (!CLOUD_SYNC_ENABLED) return { available: false, snapshot: null };
   try {
-    const response = await fetch(`/api/store?path=${encodeURIComponent(STORE_PATH)}`);
+    const response = await fetch(
+      `/api/store?path=${encodeURIComponent(STORE_PATH)}&_=${Date.now()}`,
+      { cache: 'no-store' }
+    );
     if (response.status === 404) return { available: true, snapshot: null };
     if (!response.ok) return { available: false, snapshot: null };
 
@@ -77,6 +84,7 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
     });
     const response = await fetch('/api/store', {
       method: 'PUT',
+      cache: 'no-store',
       headers: storeHeaders(),
       body: JSON.stringify({
         path: STORE_PATH,

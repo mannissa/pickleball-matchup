@@ -8,6 +8,7 @@ interface ApiRequest {
 interface ApiResponse {
   status: (code: number) => ApiResponse;
   json: (body: unknown) => void;
+  setHeader?: (name: string, value: string) => void;
 }
 
 interface GitHubConfig {
@@ -152,6 +153,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
 
   try {
     if (method === 'GET') {
+      res.setHeader?.('Cache-Control', 'no-store');
       const rawPath = getQueryValue(req, 'path');
       if (!rawPath) {
         res.status(400).json({ error: 'Missing required query parameter: path' });
