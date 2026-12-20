@@ -29,12 +29,23 @@ function findActiveSession(sessions: SessionState[]): SessionState | null {
 }
 
 export function App() {
-  const [players, setPlayers] = useState<Player[]>(() => loadPlayers());
-  const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
-  const [sessions, setSessions] = useState<SessionState[]>(() => loadSessions());
-  const [deletedSessionIds, setDeletedSessionIds] = useState<string[]>(() => loadDeletedSessionIds());
+  const [initialSnapshot] = useState<AppSnapshot>(() => {
+    const snapshot: AppSnapshot = {
+      players: loadPlayers(),
+      settings: loadSettings(),
+      sessions: loadSessions(),
+      deletedSessionIds: loadDeletedSessionIds(),
+    };
+    return mergeSnapshots(snapshot, snapshot, true);
+  });
+  const [players, setPlayers] = useState<Player[]>(() => initialSnapshot.players);
+  const [settings, setSettings] = useState<AppSettings>(() => initialSnapshot.settings);
+  const [sessions, setSessions] = useState<SessionState[]>(() => initialSnapshot.sessions);
+  const [deletedSessionIds, setDeletedSessionIds] = useState<string[]>(
+    () => initialSnapshot.deletedSessionIds
+  );
   const [activeSession, setActiveSession] = useState<SessionState | null>(() =>
-    findActiveSession(loadSessions())
+    findActiveSession(initialSnapshot.sessions)
   );
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
 

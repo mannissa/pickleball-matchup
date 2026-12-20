@@ -198,6 +198,29 @@ function isMoreProgressed(candidate: SessionState, existing: SessionState): bool
   return a.rounds > b.rounds;
 }
 
+function normalizePlayerName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+function remapSessionPlayers(
+  session: SessionState,
+  playerIds: Map<string, string>
+): SessionState {
+  const mapId = (id: string) => playerIds.get(id) ?? id;
+  return {
+    ...session,
+    rounds: session.rounds.map(round => ({
+      ...round,
+      sittingOut: round.sittingOut.map(mapId),
+      matches: round.matches.map(match => ({
+        ...match,
+        team1: [mapId(match.team1[0]), mapId(match.team1[1])],
+        team2: [mapId(match.team2[0]), mapId(match.team2[1])],
+      })),
+    })),
+  };
+}
+
 export function mergeSnapshots(
   local: AppSnapshot,
   remote: AppSnapshot,
@@ -208,11 +231,52 @@ export function mergeSnapshots(
     ...local.deletedSessionIds,
   ])];
   const deletedSessions = new Set(deletedSessionIds);
+  let selectedPlayers: Player[];
+  if (!useLocalPlayers && remote.players.length > 0) {
+    selectedPlayers = remote.players;
+  } else {
+    const playersById = new Map<string, Player>();
+    remote.players.forEach(player => playersById.set(player.id, player));
+    local.players.forEach(player => playersById.set(player.id, player));
+    const localPlayerIds = new Set(local.players.map(player => player.id));
+    const mergedPlayers = [...playersById.values()];
+    selectedPlayers = [
+      ...local.players.map(player => playersById.get(player.id)!),
+      ...mergedPlayers.filter(player => !localPlayerIds.has(player.id)),
+    ];
+  }
+
+  const playersByName = new Map<string, Player>();
+  const players: Player[] = [];
+  selectedPlayers.forEach(player => {
+    const key = normalizePlayerName(player.name);
+    if (!key || playersByName.has(key)) return;
+    playersByName.set(key, player);
+    players.push(player);
+  });
+
+  const playerIds = new Map<string, string>();
+  const addPlayerIdMappings = (sourcePlayers: Player[]) => {
+    sourcePlayers.forEach(player => {
+      const selectedById = players.find(candidate => candidate.id === player.id);
+      const selectedByName = playersByName.get(normalizePlayerName(player.name));
+      const selected = selectedById ?? selectedByName;
+      if (selected) playerIds.set(player.id, selected.id);
+    });
+  };
+  if (useLocalPlayers) {
+    addPlayerIdMappings(remote.players);
+    addPlayerIdMappings(local.players);
+  } else {
+    addPlayerIdMappings(local.players);
+    addPlayerIdMappings(remote.players);
+  }
+
   const sessionsById = new Map<string, SessionState>();
-  remote.sessions.forEach(sess => {
+  remote.sessions.map(sess => remapSessionPlayers(sess, playerIds)).forEach(sess => {
     if (!deletedSessions.has(sess.id)) sessionsById.set(sess.id, sess);
   });
-  local.sessions.forEach(sess => {
+  local.sessions.map(sess => remapSessionPlayers(sess, playerIds)).forEach(sess => {
     if (deletedSessions.has(sess.id)) return;
     const existing = sessionsById.get(sess.id);
     if (!existing || isMoreProgressed(sess, existing)) {
@@ -220,16 +284,6 @@ export function mergeSnapshots(
     }
   });
   const sessions = [...sessionsById.values()].sort((a, b) => b.createdAt - a.createdAt);
-
-  let players: Player[];
-  if (!useLocalPlayers && remote.players.length > 0) {
-    players = remote.players;
-  } else {
-    const playersById = new Map<string, Player>();
-    remote.players.forEach(player => playersById.set(player.id, player));
-    local.players.forEach(player => playersById.set(player.id, player));
-    players = [...playersById.values()];
-  }
 
   return {
     players,
