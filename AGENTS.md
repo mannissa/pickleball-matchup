@@ -1,0 +1,34 @@
+# AGENTS.md
+
+Single-page, mobile-first pickleball doubles organizer (React 19 + TypeScript 6 + Vite 8 + Tailwind v4). No backend; all state lives in `localStorage`. `README.md` is mostly the default Vite template; `docs/pickleball-summary.md` is the current feature/architecture summary for quick onboarding.
+
+## Commands
+
+- `npm run dev` — Vite dev server
+- `npm run build` — runs `tsc -b` then `vite build`
+- `npx tsc -b` — typecheck only (no separate typecheck script)
+- `npm run lint` — ESLint over `**/*.{ts,tsx}` (no type-aware rules configured)
+- `npm run preview` — serve built `dist/`
+- No test framework or test script is configured; verify changes with `npx tsc -b` and `npm run lint` plus manual browser testing.
+
+## TypeScript / styling constraints
+
+- `verbatimModuleSyntax` is on: type-only imports must use `import type`.
+- `erasableSyntaxOnly` is on: no enums, namespaces, or constructor parameter properties.
+- `noUnusedLocals` / `noUnusedParameters` are on — unused helpers break `tsc -b`.
+- Tailwind v4 via `@tailwindcss/vite`: there is no `tailwind.config.*`. Theme tokens and global styles live in `src/index.css` (`@import "tailwindcss"` + `@layer base`).
+- "Outdoor Sunlight" mode is implemented as global `.sunlight-mode` override classes in `src/index.css` (`.card-contrast`, `.btn-contrast-primary`, `.btn-contrast-secondary`); use those classes on elements that must remain readable in that mode.
+
+## Architecture
+
+- `src/main.tsx` → `src/App.tsx` → `src/components/AppContent.tsx`.
+- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession` and persists each via `useEffect` to `localStorage`. `activeSession` is derived from `sessions[0]` on load.
+- `AppContent.tsx` (~1000 lines) is a single component holding all tabs (session, players, standings, history, settings), modals, and handlers. UI and business logic changes often touch this one file.
+- `src/utils/rotations.ts` holds pure scheduling/stats logic:
+  - `generateSocialRound`: prioritizes players with most sits, then greedily avoids repeat partners/opponents (partially randomized on ties).
+  - `generateTournamentSeedingRound`: delegates to `generateSocialRound`, then sets `mode: 'tournament'`.
+  - `computeTournamentStandings`: ranks by wins desc → pointDiff desc → pointsFor desc → fewer games played.
+  - `generateBracketRounds`: needs ≥8 players and ≥2 courts for `Championship Semifinals`, otherwise builds a single `Championship Final`; honors `TournamentSettings.bracketFormat`.
+- `src/utils/storage.ts`: `STORAGE_KEYS` uses versioned `pb_*_v1` keys; keep keys stable or add migration logic. `loadPlayers()` returns 12 `DEFAULT_PLAYERS` when storage is missing or the stored array is empty.
+- `src/utils/index.ts` is a barrel re-export, but most imports go directly to `rotations.ts` / `storage.ts`.
+- `src/types/index.ts` contains all domain types (`Player`, `Round`, `SessionState`, `TournamentSettings`, `AppSettings`, etc.); update it alongside logic/schema changes.

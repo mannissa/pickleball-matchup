@@ -6,8 +6,8 @@ export interface Player {
 }
 
 export interface MatchScore {
-  team1Score: number;
-  team2Score: number;
+  team1Score?: number; // undefined = TBD
+  team2Score?: number; // undefined = TBD
   completed: boolean;
 }
 
@@ -77,6 +77,7 @@ export interface SessionState {
   rounds: Round[];
   tournamentPhase?: TournamentPhase;
   tournamentSettings: TournamentSettings;
+  completed?: boolean; // true once the user/tournament finishes the session
 }
 
 export interface AppSettings {

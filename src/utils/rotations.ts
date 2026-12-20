@@ -175,7 +175,7 @@ export function generateSocialRound(
       courtNumber: courtIdx,
       team1: [p1.id, p2.id],
       team2: [p3.id, p4.id],
-      score: { team1Score: 0, team2Score: 0, completed: false },
+      score: { completed: false },
     });
 
     courtIdx++;
@@ -202,8 +202,7 @@ export function generateTournamentSeedingRound(
   activePlayers: Player[],
   numCourts: number,
   existingRounds: Round[],
-  nextRoundNumber: number,
-  _roundIdxInStage: number = 0
+  nextRoundNumber: number
 ): Round {
   const round = generateSocialRound(activePlayers, numCourts, existingRounds, nextRoundNumber);
   round.mode = 'tournament';
@@ -269,14 +268,14 @@ export function generateBracketRounds(
         courtNumber: 1,
         team1: [p1, p8],
         team2: [p4, p5],
-        score: { team1Score: 0, team2Score: 0, completed: false },
+        score: { completed: false },
       });
       matches.push({
         id: `bracket_sf2_${Date.now()}`,
         courtNumber: 2,
         team1: [p2, p7],
         team2: [p3, p6],
-        score: { team1Score: 0, team2Score: 0, completed: false },
+        score: { completed: false },
       });
     } else {
       matches.push({
@@ -284,14 +283,14 @@ export function generateBracketRounds(
         courtNumber: 1,
         team1: [p1, p2],
         team2: [p7, p8],
-        score: { team1Score: 0, team2Score: 0, completed: false },
+        score: { completed: false },
       });
       matches.push({
         id: `bracket_sf2_${Date.now()}`,
         courtNumber: 2,
         team1: [p3, p4],
         team2: [p5, p6],
-        score: { team1Score: 0, team2Score: 0, completed: false },
+        score: { completed: false },
       });
     }
 
@@ -316,7 +315,7 @@ export function generateBracketRounds(
       courtNumber: 1,
       team1: [p1, p3],
       team2: [p2, p4],
-      score: { team1Score: 0, team2Score: 0, completed: false },
+      score: { completed: false },
     });
 
     const sitting = topPlayers.slice(4).map(p => p.playerId);
