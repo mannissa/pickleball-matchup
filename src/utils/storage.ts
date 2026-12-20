@@ -9,18 +9,11 @@ const STORAGE_KEYS = {
 };
 
 export const DEFAULT_PLAYERS: Player[] = [
-  { id: 'p1', name: 'Alex M.', active: true, createdAt: Date.now() - 10000 },
-  { id: 'p2', name: 'Taylor S.', active: true, createdAt: Date.now() - 9000 },
-  { id: 'p3', name: 'Jordan K.', active: true, createdAt: Date.now() - 8000 },
-  { id: 'p4', name: 'Morgan L.', active: true, createdAt: Date.now() - 7000 },
-  { id: 'p5', name: 'Casey R.', active: true, createdAt: Date.now() - 6000 },
-  { id: 'p6', name: 'Sam W.', active: true, createdAt: Date.now() - 5000 },
-  { id: 'p7', name: 'Riley B.', active: true, createdAt: Date.now() - 4000 },
-  { id: 'p8', name: 'Jamie D.', active: true, createdAt: Date.now() - 3000 },
-  { id: 'p9', name: 'Avery P.', active: true, createdAt: Date.now() - 2000 },
-  { id: 'p10', name: 'Chris H.', active: true, createdAt: Date.now() - 1000 },
-  { id: 'p11', name: 'Pat G.', active: true, createdAt: Date.now() },
-  { id: 'p12', name: 'Drew N.', active: true, createdAt: Date.now() },
+  { id: 'p1', name: 'Mannissa', active: true, createdAt: Date.now() - 10000 },
+  { id: 'p2', name: 'Jason', active: true, createdAt: Date.now() - 9000 },
+  { id: 'p3', name: 'Yorick', active: true, createdAt: Date.now() - 8000 },
+  { id: 'p4', name: 'Sankeerth', active: true, createdAt: Date.now() - 7000 },
+  { id: 'p5', name: 'Randy', active: true, createdAt: Date.now() - 6000 },
 ];
 
 export const DEFAULT_SETTINGS: AppSettings = {
