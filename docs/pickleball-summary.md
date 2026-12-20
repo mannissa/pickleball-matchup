@@ -1,6 +1,6 @@
 # Pickleball Matchup — Project Summary
 
-Mobile-first single-page app for organizing pickleball doubles sessions (social mixers and tournaments). React 19 + TypeScript 6 + Vite 8 + Tailwind v4. No backend; all state is in browser `localStorage`.
+Mobile-first single-page app for organizing pickleball doubles sessions (social mixers and tournaments). React 19 + TypeScript 6 + Vite 8 + Tailwind v4. State is persisted in browser `localStorage` and optionally synced to a GitHub-backed text store via `/api/store` (see `docs/github-store.md`).
 
 ## Commands
 - `npm run dev` — Vite dev server
@@ -11,7 +11,8 @@ Mobile-first single-page app for organizing pickleball doubles sessions (social 
 
 ## Architecture
 - `src/main.tsx` → `src/App.tsx` → `src/components/AppContent.tsx` (~1000 lines, all tabs/UI/handlers).
-- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession`; persists via `useEffect` to `localStorage`.
+- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession`; persists via `useEffect` to `localStorage` and syncs to `/api/store` when configured.
+- `src/utils/cloudStore.ts` — GitHub cloud sync client: fetch/merge/push snapshot; `api/store.ts` — generic Vercel function for GitHub Contents API text storage (GET/PUT/DELETE, `?history=1`).
 - `src/types/index.ts` — domain types. `MatchScore` scores are optional (`undefined` = TBD); `completed = both scores entered`. `SessionState.completed` marks explicitly finished sessions.
 - `src/utils/rotations.ts` — pure logic:
   - `generateSocialRound`: prioritizes players with most sits, greedily avoids repeat partners/opponents.
@@ -37,4 +38,5 @@ Mobile-first single-page app for organizing pickleball doubles sessions (social 
 ## Conventions / Gotchas
 - `tsconfig` has `verbatimModuleSyntax` (use `import type`), `erasableSyntaxOnly`, `noUnusedLocals/Parameters`.
 - Keep `STORAGE_KEYS` stable or add migration.
+- `docs/github-store.md` — GitHub-backed generic text store API setup, env vars, and usage.
 - Docs: this file + `AGENTS.md` (agent instructions).

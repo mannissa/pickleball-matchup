@@ -81,9 +81,17 @@ export function AppContent({
   const [showNewSessionModal, setShowNewSessionModal] = useState(false);
   const [sessionNameInput, setSessionNameInput] = useState('Pickleball Session ' + new Date().toLocaleDateString());
   const [sessionModeInput, setSessionModeInput] = useState<PlayMode>('social');
-  const [numCourtsInput, setNumCourtsInput] = useState<number>(settings.defaultCourts);
+  const getDefaultCourtCount = () =>
+    Math.max(1, Math.floor(players.filter(p => p.active).length / 4));
+
+  const [numCourtsInput, setNumCourtsInput] = useState<number>(() => getDefaultCourtCount());
   const [targetScoreInput, setTargetScoreInput] = useState<number>(settings.defaultTargetScore);
   const [seedingRoundsInput, setSeedingRoundsInput] = useState<number>(3);
+
+  const openNewSessionModal = () => {
+    setNumCourtsInput(getDefaultCourtCount());
+    setShowNewSessionModal(true);
+  };
 
   // Add single player
   const handleAddPlayer = (e: React.FormEvent) => {
@@ -468,7 +476,7 @@ export function AppContent({
                   Set up courts and start a new social mixer or tournament session with your {activePlayersList.length} active players.
                 </p>
                 <button
-                  onClick={() => setShowNewSessionModal(true)}
+                  onClick={openNewSessionModal}
                   className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition flex items-center space-x-2 mx-auto"
                 >
                   <Play className="w-5 h-5 fill-current" />

@@ -1,0 +1,149 @@
+import type { AppSettings, Player, SessionState } from '../types';
+
+export interface AppSnapshot {
+  players: Player[];
+  settings: AppSettings;
+  sessions: SessionState[];
+}
+
+interface CloudDocument {
+  players?: unknown;
+  settings?: unknown;
+  sessions?: unknown;
+}
+
+const STORE_PATH = String(import.meta.env.VITE_STORE_PATH || 'pickleball-matchup/state.json');
+const STORE_KEY = String(import.meta.env.VITE_STORE_KEY || '');
+
+function storeHeaders(): Record<string, string> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (STORE_KEY) headers['x-store-key'] = STORE_KEY;
+  return headers;
+}
+
+export async function fetchCloudSnapshot(): Promise<{
+  available: boolean;
+  snapshot: AppSnapshot | null;
+}> {
+  try {
+    const response = await fetch(`/api/store?path=${encodeURIComponent(STORE_PATH)}`);
+    if (response.status === 404) return { available: true, snapshot: null };
+    if (!response.ok) return { available: false, snapshot: null };
+
+    const body: unknown = await response.json();
+    if (!body || typeof body !== 'object' || !('content' in body)) {
+      return { available: false, snapshot: null };
+    }
+    const rawContent = (body as { content?: unknown }).content;
+    if (typeof rawContent !== 'string' || rawContent.trim() === '') {
+      return { available: true, snapshot: null };
+    }
+
+    const parsed: unknown = JSON.parse(rawContent);
+    if (!parsed || typeof parsed !== 'object') {
+      return { available: true, snapshot: null };
+    }
+    const doc = parsed as CloudDocument;
+    if (!Array.isArray(doc.players) || !Array.isArray(doc.sessions) || !doc.settings) {
+      return { available: true, snapshot: null };
+    }
+    return {
+      available: true,
+      snapshot: {
+        players: doc.players as Player[],
+        settings: doc.settings as AppSettings,
+        sessions: doc.sessions as SessionState[],
+      },
+    };
+  } catch {
+    return { available: false, snapshot: null };
+  }
+}
+
+export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
+  try {
+    const content = JSON.stringify({
+      version: 1,
+      updatedAt: Date.now(),
+      players: snapshot.players,
+      settings: snapshot.settings,
+      sessions: snapshot.sessions,
+    });
+    const response = await fetch('/api/store', {
+      method: 'PUT',
+      headers: storeHeaders(),
+      body: JSON.stringify({
+        path: STORE_PATH,
+        content,
+        message: `Update pickleball-matchup stats (${new Date().toISOString()})`,
+      }),
+    });
+    if (!response.ok) {
+      console.warn('Cloud sync failed', response.status);
+    }
+  } catch (error) {
+    console.warn('Cloud sync failed', error);
+  }
+}
+
+function sessionProgress(sess: SessionState) {
+  let completed = 0;
+  let entered = 0;
+  let matches = 0;
+  sess.rounds.forEach(round => {
+    round.matches.forEach(match => {
+      matches += 1;
+      if (match.score?.completed) completed += 1;
+      if (match.score?.team1Score !== undefined) entered += 1;
+      if (match.score?.team2Score !== undefined) entered += 1;
+    });
+  });
+  return {
+    finished: sess.completed === true ? 1 : 0,
+    completed,
+    entered,
+    matches,
+    rounds: sess.rounds.length,
+  };
+}
+
+function isMoreProgressed(candidate: SessionState, existing: SessionState): boolean {
+  const a = sessionProgress(candidate);
+  const b = sessionProgress(existing);
+  if (a.finished !== b.finished) return a.finished > b.finished;
+  if (a.completed !== b.completed) return a.completed > b.completed;
+  if (a.entered !== b.entered) return a.entered > b.entered;
+  return a.rounds > b.rounds;
+}
+
+export function mergeSnapshots(
+  local: AppSnapshot,
+  remote: AppSnapshot,
+  useLocalPlayers: boolean
+): AppSnapshot {
+  const sessionsById = new Map<string, SessionState>();
+  remote.sessions.forEach(sess => sessionsById.set(sess.id, sess));
+  local.sessions.forEach(sess => {
+    const existing = sessionsById.get(sess.id);
+    if (!existing || isMoreProgressed(sess, existing)) {
+      sessionsById.set(sess.id, sess);
+    }
+  });
+  const sessions = [...sessionsById.values()].sort((a, b) => b.createdAt - a.createdAt);
+
+  let players: Player[];
+  if (!useLocalPlayers && remote.players.length > 0) {
+    players = remote.players;
+  } else {
+    const playersById = new Map<string, Player>();
+    remote.players.forEach(player => playersById.set(player.id, player));
+    local.players.forEach(player => playersById.set(player.id, player));
+    players = [...playersById.values()];
+  }
+
+  return {
+    players,
+    settings: local.settings,
+    sessions,
+  };
+}

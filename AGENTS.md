@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Single-page, mobile-first pickleball doubles organizer (React 19 + TypeScript 6 + Vite 8 + Tailwind v4). No backend; all state lives in `localStorage`. `README.md` is mostly the default Vite template; `docs/pickleball-summary.md` is the current feature/architecture summary for quick onboarding.
+Single-page, mobile-first pickleball doubles organizer (React 19 + TypeScript 6 + Vite 8 + Tailwind v4). State persists in `localStorage` and optionally syncs to a GitHub-backed text store via `api/store.ts` (see `docs/github-store.md`). `README.md` is mostly the default Vite template; `docs/pickleball-summary.md` is the current feature/architecture summary for quick onboarding.
 
 ## Commands
 

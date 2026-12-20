@@ -1,0 +1,47 @@
+# GitHub-Backed Generic Text Store
+
+Reusable serverless text store for Vercel (`api/store.ts`) backed by a GitHub repository. Every write creates a git commit, giving automatic history/versioning. Use unique paths per project to share one store across projects.
+
+## Vercel setup
+
+1. Create a private GitHub repo for data (e.g. `yourname/app-data`).
+2. Create a fine-grained GitHub PAT with **Contents: Read and write** access to that repo.
+3. Add environment variables in Vercel (Project → Settings → Environment Variables):
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `GITHUB_STORE_TOKEN` | Yes | GitHub PAT (server-side only; never expose to client) |
+| `GITHUB_STORE_REPO` | Yes | `owner/repo` of the data repository |
+| `GITHUB_STORE_OWNER` | No | Used if `GITHUB_STORE_REPO` is just `repo` |
+| `GITHUB_STORE_BRANCH` | No | Branch to read/write (default `main`) |
+| `STORE_API_KEY` | No | If set, API requires `x-store-key: <key>` header |
+| `VITE_STORE_PATH` | No | App sync path (default `pickleball-matchup/state.json`) |
+| `VITE_STORE_KEY` | No | Browser app's key matching `STORE_API_KEY` (not secret) |
+
+For local testing with the API, use `vercel dev` (plain `vite` does not serve `/api`; the app falls back to localStorage when the API is unavailable).
+
+## API
+
+Base URL is your deployment, e.g. `https://your-app.vercel.app`.
+
+- **Read**: `GET /api/store?path=my-project/notes.txt`
+  - Response: `{ "path", "content", "sha", "url" }`
+  - Add `&history=1` for the last 20 commits touching that path.
+- **Write**: `PUT /api/store` with JSON body:
+  ```json
+  { "path": "my-project/notes.txt", "content": "hello world", "message": "Update notes" }
+  ```
+  Creates or updates the file; returns commit/file shas.
+- **Delete**: `DELETE /api/store` with JSON body `{ "path": "my-project/notes.txt", "message": "Remove notes" }`.
+- If `STORE_API_KEY` is set, include `x-store-key: <key>` (or `Authorization: Bearer <key>`).
+
+Other projects can call this same API with unique path prefixes, or copy `api/store.ts` into their own Vercel project.
+
+## App sync behavior
+
+`src/utils/cloudStore.ts` + `src/App.tsx` sync `players`, `settings`, and `sessions` to `VITE_STORE_PATH`:
+
+- On load: fetch remote JSON, merge sessions by `id` (keeps the more progressed version), merge players by `id`, then push the merged state.
+- On local changes: debounced `PUT` (800ms) to the store.
+- If the API is unavailable/unconfigured (e.g. local `vite`), the app continues using `localStorage` only.
+- Each save creates a GitHub commit, so history is available via git or `?history=1`.
