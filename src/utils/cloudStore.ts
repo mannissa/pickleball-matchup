@@ -4,12 +4,14 @@ export interface AppSnapshot {
   players: Player[];
   settings: AppSettings;
   sessions: SessionState[];
+  deletedSessionIds: string[];
 }
 
 interface CloudDocument {
   players?: unknown;
   settings?: unknown;
   sessions?: unknown;
+  deletedSessionIds?: unknown;
 }
 
 const STORE_PATH = String(import.meta.env.VITE_STORE_PATH || 'pickleball-matchup/state.json');
@@ -108,6 +110,9 @@ export async function fetchCloudSnapshot(): Promise<{
         players: doc.players as Player[],
         settings: doc.settings as AppSettings,
         sessions: doc.sessions as SessionState[],
+        deletedSessionIds: Array.isArray(doc.deletedSessionIds)
+          ? doc.deletedSessionIds.filter((id): id is string => typeof id === 'string')
+          : [],
       },
     };
   } catch {
@@ -125,6 +130,7 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
         players: snapshot.players,
         settings: snapshot.settings,
         sessions: snapshot.sessions,
+        deletedSessionIds: snapshot.deletedSessionIds,
       },
       null,
       2
@@ -197,9 +203,17 @@ export function mergeSnapshots(
   remote: AppSnapshot,
   useLocalPlayers: boolean
 ): AppSnapshot {
+  const deletedSessionIds = [...new Set([
+    ...remote.deletedSessionIds,
+    ...local.deletedSessionIds,
+  ])];
+  const deletedSessions = new Set(deletedSessionIds);
   const sessionsById = new Map<string, SessionState>();
-  remote.sessions.forEach(sess => sessionsById.set(sess.id, sess));
+  remote.sessions.forEach(sess => {
+    if (!deletedSessions.has(sess.id)) sessionsById.set(sess.id, sess);
+  });
   local.sessions.forEach(sess => {
+    if (deletedSessions.has(sess.id)) return;
     const existing = sessionsById.get(sess.id);
     if (!existing || isMoreProgressed(sess, existing)) {
       sessionsById.set(sess.id, sess);
@@ -221,5 +235,6 @@ export function mergeSnapshots(
     players,
     settings: local.settings,
     sessions,
+    deletedSessionIds,
   };
 }

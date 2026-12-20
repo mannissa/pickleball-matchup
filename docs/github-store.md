@@ -44,7 +44,7 @@ Other projects can call this same API with unique path prefixes, or copy `api/st
 `src/utils/cloudStore.ts` + `src/App.tsx` sync `players`, `settings`, and `sessions` to `VITE_STORE_PATH`:
 
 - The stored JSON is pretty-printed with two-space indentation. A companion Markdown file lists sessions, rounds, named teams, scores, and sitting-out players for easier reading in GitHub.
-- On load: fetch remote JSON with no-store, merge sessions by `id` (keeps the more progressed version), merge players by `id`. Poll remote every 5 seconds and on window focus/visibility/online so other devices stay in sync; only local changes trigger pushes.
+- On load: fetch remote JSON with no-store, merge sessions by `id` (keeps the more progressed version), merge players by `id`, and apply deleted-session tombstones so removed history does not reappear. Poll remote every 5 seconds and on window focus/visibility/online so other devices stay in sync; only local changes trigger pushes.
 - On local changes: debounced `PUT` (800ms) to the store.
 - GET responses are sent with `Cache-Control: no-store` and fetch uses `cache: 'no-store'` with a cache-busting query param.
 - If the API is unavailable/unconfigured (e.g. local `vite`), the app continues using `localStorage` only.

@@ -11,6 +11,7 @@ interface AppProps {
   setSettings: React.Dispatch<React.SetStateAction<AppSettings>>;
   sessions: SessionState[];
   setSessions: React.Dispatch<React.SetStateAction<SessionState[]>>;
+  setDeletedSessionIds: React.Dispatch<React.SetStateAction<string[]>>;
   activeSession: SessionState | null;
   setActiveSession: React.Dispatch<React.SetStateAction<SessionState | null>>;
 }
@@ -68,6 +69,7 @@ export function AppContent({
   setSettings,
   sessions,
   setSessions,
+  setDeletedSessionIds,
   activeSession,
   setActiveSession,
 }: AppProps) {
@@ -257,6 +259,7 @@ export function AppContent({
   const handleDeleteSession = (id: string) => {
     const remaining = sessions.filter(s => s.id !== id);
     setSessions(remaining);
+    setDeletedSessionIds(prev => prev.includes(id) ? prev : [...prev, id]);
     if (activeSession?.id === id) {
       setActiveSession(remaining.find(s => !isSessionFinished(s)) ?? null);
     }

@@ -5,6 +5,7 @@ const STORAGE_KEYS = {
   HISTORY: 'pb_history_v1',
   SETTINGS: 'pb_settings_v1',
   SESSIONS: 'pb_sessions_v1',
+  DELETED_SESSIONS: 'pb_deleted_sessions_v1',
   ACTIVE_SESSION: 'pb_active_session_v1',
 };
 
@@ -110,6 +111,25 @@ export function saveSessions(sessions: SessionState[]): void {
     localStorage.setItem(STORAGE_KEYS.SESSIONS, JSON.stringify(sessions));
   } catch (e) {
     console.error('Failed to save sessions', e);
+  }
+}
+
+export function loadDeletedSessionIds(): string[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DELETED_SESSIONS);
+    if (!data) return [];
+    const parsed: unknown = JSON.parse(data);
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDeletedSessionIds(ids: string[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.DELETED_SESSIONS, JSON.stringify(ids));
+  } catch (e) {
+    console.error('Failed to save deleted session IDs', e);
   }
 }
 

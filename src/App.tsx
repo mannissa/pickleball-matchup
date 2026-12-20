@@ -1,6 +1,15 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Player, AppSettings, SessionState } from './types';
-import { loadPlayers, savePlayers, loadSettings, saveSettings, loadSessions, saveSessions } from './utils/storage';
+import {
+  loadDeletedSessionIds,
+  loadPlayers,
+  loadSessions,
+  loadSettings,
+  saveDeletedSessionIds,
+  savePlayers,
+  saveSessions,
+  saveSettings,
+} from './utils/storage';
 import {
   fetchCloudSnapshot,
   isCloudSyncAvailable,
@@ -23,16 +32,17 @@ export function App() {
   const [players, setPlayers] = useState<Player[]>(() => loadPlayers());
   const [settings, setSettings] = useState<AppSettings>(() => loadSettings());
   const [sessions, setSessions] = useState<SessionState[]>(() => loadSessions());
+  const [deletedSessionIds, setDeletedSessionIds] = useState<string[]>(() => loadDeletedSessionIds());
   const [activeSession, setActiveSession] = useState<SessionState | null>(() =>
     findActiveSession(loadSessions())
   );
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
 
-  const stateRef = useRef<AppSnapshot>({ players, settings, sessions });
+  const stateRef = useRef<AppSnapshot>({ players, settings, sessions, deletedSessionIds });
 
   useEffect(() => {
-    stateRef.current = { players, settings, sessions };
-  }, [players, settings, sessions]);
+    stateRef.current = { players, settings, sessions, deletedSessionIds };
+  }, [players, settings, sessions, deletedSessionIds]);
 
   const hadLocalPlayersRef = useRef(
     typeof localStorage !== 'undefined' && localStorage.getItem('pb_players_v1') !== null
@@ -55,6 +65,9 @@ export function App() {
       }
       if (JSON.stringify(merged.sessions) !== JSON.stringify(current.sessions)) {
         setSessions(merged.sessions);
+      }
+      if (JSON.stringify(merged.deletedSessionIds) !== JSON.stringify(current.deletedSessionIds)) {
+        setDeletedSessionIds(merged.deletedSessionIds);
       }
       setActiveSession(prev => {
         if (prev) {
@@ -151,10 +164,14 @@ export function App() {
     saveSessions(sessions);
   }, [sessions]);
 
+  useEffect(() => {
+    saveDeletedSessionIds(deletedSessionIds);
+  }, [deletedSessionIds]);
+
   // Debounced push to GitHub-backed store when local state changes
   useEffect(() => {
     if (!cloudSyncEnabled) return;
-    const snapshot: AppSnapshot = { players, settings, sessions };
+    const snapshot: AppSnapshot = { players, settings, sessions, deletedSessionIds };
     const json = snapshotJson(snapshot);
     if (json === lastSyncedJsonRef.current) return;
     const timer = setTimeout(() => {
@@ -162,7 +179,7 @@ export function App() {
       void pushCloudSnapshot(snapshot);
     }, 800);
     return () => clearTimeout(timer);
-  }, [players, settings, sessions, cloudSyncEnabled]);
+  }, [players, settings, sessions, deletedSessionIds, cloudSyncEnabled]);
 
   return (
     <AppContent
@@ -172,6 +189,7 @@ export function App() {
       setSettings={setSettings}
       sessions={sessions}
       setSessions={setSessions}
+      setDeletedSessionIds={setDeletedSessionIds}
       activeSession={activeSession}
       setActiveSession={setActiveSession}
     />
