@@ -18,7 +18,7 @@ Reusable serverless text store for Vercel (`api/store.ts`) backed by a GitHub re
 | `VITE_STORE_PATH` | No | App sync path (default `pickleball-matchup/state.json`) |
 | `VITE_STORE_KEY` | No | Browser app's key matching `STORE_API_KEY` (not secret) |
 
-For local testing with the API, use `vercel dev` (plain `vite` does not serve `/api`; the app falls back to localStorage when the API is unavailable).
+For local testing, `npm run dev` now serves Vercel-style `/api/*` handlers too (via a small Vite middleware plugin). By default local dev uses `localStorage` only (cloud sync is skipped). To test cloud sync locally, copy `.env.example` to `.env.local`, fill in the values, set `VITE_ENABLE_CLOUD_SYNC=true`, and restart `npm run dev`.
 
 ## API
 

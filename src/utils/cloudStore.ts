@@ -14,6 +14,10 @@ interface CloudDocument {
 
 const STORE_PATH = String(import.meta.env.VITE_STORE_PATH || 'pickleball-matchup/state.json');
 const STORE_KEY = String(import.meta.env.VITE_STORE_KEY || '');
+// In local dev, use localStorage by default. Set VITE_ENABLE_CLOUD_SYNC=true in
+// .env.local to test against the GitHub store through the local API middleware.
+const CLOUD_SYNC_ENABLED =
+  !import.meta.env.DEV || String(import.meta.env.VITE_ENABLE_CLOUD_SYNC || '') === 'true';
 
 function storeHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
@@ -25,6 +29,7 @@ export async function fetchCloudSnapshot(): Promise<{
   available: boolean;
   snapshot: AppSnapshot | null;
 }> {
+  if (!CLOUD_SYNC_ENABLED) return { available: false, snapshot: null };
   try {
     const response = await fetch(`/api/store?path=${encodeURIComponent(STORE_PATH)}`);
     if (response.status === 404) return { available: true, snapshot: null };
@@ -61,6 +66,7 @@ export async function fetchCloudSnapshot(): Promise<{
 }
 
 export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
+  if (!CLOUD_SYNC_ENABLED) return;
   try {
     const content = JSON.stringify({
       version: 1,
