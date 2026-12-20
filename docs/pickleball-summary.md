@@ -18,7 +18,7 @@ Mobile-first single-page app for organizing pickleball doubles sessions with fai
   - `generateSocialRound`: prevents back-to-back sit-outs when court capacity allows, blocks back-to-back partnerships, minimizes historical partner repeats for each round, and prefers fresh opponents.
   - `computePlayerStats`: wins/losses/points/sits stats per player.
   - `isSessionFinished`: true when session is marked complete or every scheduled match has a final score.
-- `src/utils/storage.ts` — localStorage keys `pb_players_v1`, `pb_settings_v1`, `pb_sessions_v1`, `pb_deleted_sessions_v1`, `pb_history_v1`. `loadSessions` migrates legacy `0-0` incomplete scores to TBD. `playSound` uses Web Audio API.
+- `src/utils/storage.ts` — localStorage keys `pb_players_v1`, `pb_settings_v1`, `pb_sessions_v1`, `pb_deleted_sessions_v1`, `pb_deleted_player_names_v1`, `pb_history_v1`. `loadSessions` migrates legacy `0-0` incomplete scores to TBD. `playSound` uses Web Audio API.
 - `src/utils/index.ts` — barrel re-exports (mostly unused; imports go direct).
 
 ## Tabs / Behavior

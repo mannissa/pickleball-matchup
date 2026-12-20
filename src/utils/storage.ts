@@ -6,6 +6,7 @@ const STORAGE_KEYS = {
   SETTINGS: 'pb_settings_v1',
   SESSIONS: 'pb_sessions_v1',
   DELETED_SESSIONS: 'pb_deleted_sessions_v1',
+  DELETED_PLAYER_NAMES: 'pb_deleted_player_names_v1',
   ACTIVE_SESSION: 'pb_active_session_v1',
 };
 
@@ -130,6 +131,27 @@ export function saveDeletedSessionIds(ids: string[]): void {
     localStorage.setItem(STORAGE_KEYS.DELETED_SESSIONS, JSON.stringify(ids));
   } catch (e) {
     console.error('Failed to save deleted session IDs', e);
+  }
+}
+
+export function loadDeletedPlayerNames(): string[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.DELETED_PLAYER_NAMES);
+    if (!data) return [];
+    const parsed: unknown = JSON.parse(data);
+    return Array.isArray(parsed)
+      ? parsed.filter((name): name is string => typeof name === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDeletedPlayerNames(names: string[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.DELETED_PLAYER_NAMES, JSON.stringify(names));
+  } catch (e) {
+    console.error('Failed to save deleted player names', e);
   }
 }
 

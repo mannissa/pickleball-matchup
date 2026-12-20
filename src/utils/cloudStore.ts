@@ -5,6 +5,7 @@ export interface AppSnapshot {
   settings: AppSettings;
   sessions: SessionState[];
   deletedSessionIds: string[];
+  deletedPlayerNames: string[];
 }
 
 interface CloudDocument {
@@ -12,6 +13,7 @@ interface CloudDocument {
   settings?: unknown;
   sessions?: unknown;
   deletedSessionIds?: unknown;
+  deletedPlayerNames?: unknown;
 }
 
 const STORE_PATH = String(import.meta.env.VITE_STORE_PATH || 'pickleball-matchup/state.json');
@@ -113,6 +115,9 @@ export async function fetchCloudSnapshot(): Promise<{
         deletedSessionIds: Array.isArray(doc.deletedSessionIds)
           ? doc.deletedSessionIds.filter((id): id is string => typeof id === 'string')
           : [],
+        deletedPlayerNames: Array.isArray(doc.deletedPlayerNames)
+          ? doc.deletedPlayerNames.filter((name): name is string => typeof name === 'string')
+          : [],
       },
     };
   } catch {
@@ -131,6 +136,7 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
         settings: snapshot.settings,
         sessions: snapshot.sessions,
         deletedSessionIds: snapshot.deletedSessionIds,
+        deletedPlayerNames: snapshot.deletedPlayerNames,
       },
       null,
       2
@@ -231,17 +237,28 @@ export function mergeSnapshots(
     ...local.deletedSessionIds,
   ])];
   const deletedSessions = new Set(deletedSessionIds);
+  const deletedPlayerNames = [...new Set([
+    ...remote.deletedPlayerNames,
+    ...local.deletedPlayerNames,
+  ].map(normalizePlayerName).filter(Boolean))];
+  const deletedNames = new Set(deletedPlayerNames);
+  const remotePlayers = remote.players.filter(
+    player => !deletedNames.has(normalizePlayerName(player.name))
+  );
+  const localPlayers = local.players.filter(
+    player => !deletedNames.has(normalizePlayerName(player.name))
+  );
   let selectedPlayers: Player[];
-  if (!useLocalPlayers && remote.players.length > 0) {
-    selectedPlayers = remote.players;
+  if (!useLocalPlayers && remotePlayers.length > 0) {
+    selectedPlayers = remotePlayers;
   } else {
     const playersById = new Map<string, Player>();
-    remote.players.forEach(player => playersById.set(player.id, player));
-    local.players.forEach(player => playersById.set(player.id, player));
-    const localPlayerIds = new Set(local.players.map(player => player.id));
+    remotePlayers.forEach(player => playersById.set(player.id, player));
+    localPlayers.forEach(player => playersById.set(player.id, player));
+    const localPlayerIds = new Set(localPlayers.map(player => player.id));
     const mergedPlayers = [...playersById.values()];
     selectedPlayers = [
-      ...local.players.map(player => playersById.get(player.id)!),
+      ...localPlayers.map(player => playersById.get(player.id)!),
       ...mergedPlayers.filter(player => !localPlayerIds.has(player.id)),
     ];
   }
@@ -258,6 +275,7 @@ export function mergeSnapshots(
   const playerIds = new Map<string, string>();
   const addPlayerIdMappings = (sourcePlayers: Player[]) => {
     sourcePlayers.forEach(player => {
+      if (deletedNames.has(normalizePlayerName(player.name))) return;
       const selectedById = players.find(candidate => candidate.id === player.id);
       const selectedByName = playersByName.get(normalizePlayerName(player.name));
       const selected = selectedById ?? selectedByName;
@@ -290,5 +308,6 @@ export function mergeSnapshots(
     settings: local.settings,
     sessions,
     deletedSessionIds,
+    deletedPlayerNames,
   };
 }

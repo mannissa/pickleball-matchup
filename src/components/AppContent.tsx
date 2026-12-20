@@ -12,6 +12,7 @@ interface AppProps {
   sessions: SessionState[];
   setSessions: React.Dispatch<React.SetStateAction<SessionState[]>>;
   setDeletedSessionIds: React.Dispatch<React.SetStateAction<string[]>>;
+  setDeletedPlayerNames: React.Dispatch<React.SetStateAction<string[]>>;
   activeSession: SessionState | null;
   setActiveSession: React.Dispatch<React.SetStateAction<SessionState | null>>;
 }
@@ -70,6 +71,7 @@ export function AppContent({
   sessions,
   setSessions,
   setDeletedSessionIds,
+  setDeletedPlayerNames,
   activeSession,
   setActiveSession,
 }: AppProps) {
@@ -129,6 +131,8 @@ export function AppContent({
       createdAt: Date.now(),
     };
     setPlayers(prev => [...prev, newPlayer]);
+    const normalizedName = normalizePlayerName(name);
+    setDeletedPlayerNames(prev => prev.filter(deletedName => deletedName !== normalizedName));
     setNewPlayerName('');
     setPlayerAddError('');
     playSound('beep', settings.soundEnabled);
@@ -162,6 +166,8 @@ export function AppContent({
     }));
 
     setPlayers(prev => [...prev, ...added]);
+    const addedNames = new Set(uniqueNames.map(normalizePlayerName));
+    setDeletedPlayerNames(prev => prev.filter(name => !addedNames.has(name)));
     setBatchNames('');
     setBatchAddError('');
     setShowBatchModal(false);
@@ -177,7 +183,14 @@ export function AppContent({
   };
 
   const deletePlayer = (id: string) => {
+    const player = players.find(p => p.id === id);
     setPlayers(prev => prev.filter(p => p.id !== id));
+    if (player) {
+      const normalizedName = normalizePlayerName(player.name);
+      setDeletedPlayerNames(prev =>
+        prev.includes(normalizedName) ? prev : [...prev, normalizedName]
+      );
+    }
   };
 
   // Start new session
@@ -1472,7 +1485,7 @@ export function AppContent({
                     setBatchNames(e.target.value);
                     if (batchAddError) setBatchAddError('');
                   }}
-                  placeholder="Alex M.&#10;Taylor S.&#10;Jordan K."
+                  placeholder="Player One&#10;Player Two&#10;Player Three"
                   rows={6}
                   className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-900 font-medium focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   required

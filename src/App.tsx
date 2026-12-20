@@ -2,10 +2,12 @@ import { useState, useEffect, useRef } from 'react';
 import type { Player, AppSettings, SessionState } from './types';
 import {
   loadDeletedSessionIds,
+  loadDeletedPlayerNames,
   loadPlayers,
   loadSessions,
   loadSettings,
   saveDeletedSessionIds,
+  saveDeletedPlayerNames,
   savePlayers,
   saveSessions,
   saveSettings,
@@ -28,6 +30,8 @@ function findActiveSession(sessions: SessionState[]): SessionState | null {
   return sessions.find(sess => !isSessionFinished(sess)) ?? null;
 }
 
+const REMOVED_PLAYER_NAMES = ['alex m.', 'taylor s.'];
+
 export function App() {
   const [initialSnapshot] = useState<AppSnapshot>(() => {
     const snapshot: AppSnapshot = {
@@ -35,6 +39,7 @@ export function App() {
       settings: loadSettings(),
       sessions: loadSessions(),
       deletedSessionIds: loadDeletedSessionIds(),
+      deletedPlayerNames: [...new Set([...loadDeletedPlayerNames(), ...REMOVED_PLAYER_NAMES])],
     };
     return mergeSnapshots(snapshot, snapshot, true);
   });
@@ -44,16 +49,25 @@ export function App() {
   const [deletedSessionIds, setDeletedSessionIds] = useState<string[]>(
     () => initialSnapshot.deletedSessionIds
   );
+  const [deletedPlayerNames, setDeletedPlayerNames] = useState<string[]>(
+    () => initialSnapshot.deletedPlayerNames
+  );
   const [activeSession, setActiveSession] = useState<SessionState | null>(() =>
     findActiveSession(initialSnapshot.sessions)
   );
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
 
-  const stateRef = useRef<AppSnapshot>({ players, settings, sessions, deletedSessionIds });
+  const stateRef = useRef<AppSnapshot>({
+    players,
+    settings,
+    sessions,
+    deletedSessionIds,
+    deletedPlayerNames,
+  });
 
   useEffect(() => {
-    stateRef.current = { players, settings, sessions, deletedSessionIds };
-  }, [players, settings, sessions, deletedSessionIds]);
+    stateRef.current = { players, settings, sessions, deletedSessionIds, deletedPlayerNames };
+  }, [players, settings, sessions, deletedSessionIds, deletedPlayerNames]);
 
   const hadLocalPlayersRef = useRef(
     typeof localStorage !== 'undefined' && localStorage.getItem('pb_players_v1') !== null
@@ -79,6 +93,9 @@ export function App() {
       }
       if (JSON.stringify(merged.deletedSessionIds) !== JSON.stringify(current.deletedSessionIds)) {
         setDeletedSessionIds(merged.deletedSessionIds);
+      }
+      if (JSON.stringify(merged.deletedPlayerNames) !== JSON.stringify(current.deletedPlayerNames)) {
+        setDeletedPlayerNames(merged.deletedPlayerNames);
       }
       setActiveSession(prev => {
         if (prev) {
@@ -179,10 +196,20 @@ export function App() {
     saveDeletedSessionIds(deletedSessionIds);
   }, [deletedSessionIds]);
 
+  useEffect(() => {
+    saveDeletedPlayerNames(deletedPlayerNames);
+  }, [deletedPlayerNames]);
+
   // Debounced push to GitHub-backed store when local state changes
   useEffect(() => {
     if (!cloudSyncEnabled) return;
-    const snapshot: AppSnapshot = { players, settings, sessions, deletedSessionIds };
+    const snapshot: AppSnapshot = {
+      players,
+      settings,
+      sessions,
+      deletedSessionIds,
+      deletedPlayerNames,
+    };
     const json = snapshotJson(snapshot);
     if (json === lastSyncedJsonRef.current) return;
     const timer = setTimeout(() => {
@@ -190,7 +217,7 @@ export function App() {
       void pushCloudSnapshot(snapshot);
     }, 800);
     return () => clearTimeout(timer);
-  }, [players, settings, sessions, deletedSessionIds, cloudSyncEnabled]);
+  }, [players, settings, sessions, deletedSessionIds, deletedPlayerNames, cloudSyncEnabled]);
 
   return (
     <AppContent
@@ -201,6 +228,7 @@ export function App() {
       sessions={sessions}
       setSessions={setSessions}
       setDeletedSessionIds={setDeletedSessionIds}
+      setDeletedPlayerNames={setDeletedPlayerNames}
       activeSession={activeSession}
       setActiveSession={setActiveSession}
     />
