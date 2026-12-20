@@ -31,7 +31,7 @@ Mobile-first single-page app for organizing pickleball doubles sessions (social 
   - No Generate Next Round button. `Finish Session` marks session completed. Session summary shows Rank, `W-L | point diff`, Win %.
 - **Players** — add single/batch, active toggle, delete; shows current-session game stats.
 - **Standings** — active-session leaderboard table.
-- **History** — only finished/completed sessions (active in-progress excluded). Collapsed card: mode, date, name, winner (top rank), # people, # courts, # played games. `Show More`/`Show Less` expands session stats table + played-games breakdown (skips unplayed matches).
+- **History** — only finished/completed sessions (active in-progress excluded). Collapsed card: mode, date, name, winner (top rank), # people, # courts, # played games. `Show More`/`Show Less` expands session stats table + played-games breakdown (skips unplayed matches). Trash button deletes a session after a confirmation modal.
 - **Settings** — sunlight high-contrast mode (CSS overrides in `src/index.css`), sound toggle.
 - Tailwind v4 via `@tailwindcss/vite`; no `tailwind.config.*`; global styles/tokens in `src/index.css`.
 

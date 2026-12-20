@@ -76,6 +76,7 @@ export function AppContent({
   const [batchNames, setBatchNames] = useState('');
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
 
   // New session modal state
   const [showNewSessionModal, setShowNewSessionModal] = useState(false);
@@ -237,6 +238,16 @@ export function AppContent({
     playSound('success', settings.soundEnabled);
   };
 
+  const handleDeleteSession = (id: string) => {
+    const remaining = sessions.filter(s => s.id !== id);
+    setSessions(remaining);
+    if (activeSession?.id === id) {
+      setActiveSession(remaining.length > 0 ? remaining[0] : null);
+    }
+    setExpandedHistoryId(prev => (prev === id ? null : prev));
+    setSessionToDeleteId(null);
+  };
+
   // Keep at least 5 upcoming social matches queued as scores are logged
   useEffect(() => {
     if (!activeSession || activeSession.completed || activeSession.mode !== 'social') return;
@@ -285,6 +296,9 @@ export function AppContent({
 
   // History only includes past (completed) sessions, never the in-progress active session
   const historySessions = sessions.filter(isSessionFinished);
+  const sessionPendingDelete = sessionToDeleteId
+    ? sessions.find(s => s.id === sessionToDeleteId) ?? null
+    : null;
 
   const getSessionHistorySummary = (sess: SessionState) => {
     const sortedStats = [...computePlayerStats(players, sess.rounds)].sort((a, b) => {
@@ -908,12 +922,22 @@ export function AppContent({
                               <span>{games} game{games !== 1 ? 's' : ''}</span>
                             </div>
                           </div>
-                          <button
-                            onClick={() => setExpandedHistoryId(isExpanded ? null : sess.id)}
-                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow shrink-0"
-                          >
-                            {isExpanded ? 'Show Less' : 'Show More'}
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              onClick={() => setSessionToDeleteId(sess.id)}
+                              className="p-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 rounded-xl transition"
+                              title="Delete Session"
+                              aria-label={`Delete session ${sess.name}`}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                            <button
+                              onClick={() => setExpandedHistoryId(isExpanded ? null : sess.id)}
+                              className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-semibold shadow"
+                            >
+                              {isExpanded ? 'Show Less' : 'Show More'}
+                            </button>
+                          </div>
                         </div>
 
                         {isExpanded && (
@@ -1257,6 +1281,54 @@ export function AppContent({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRM DELETE SESSION */}
+      {sessionPendingDelete && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-50 flex items-center justify-center p-3 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-session-title"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-start gap-3">
+              <div>
+                <h3 id="delete-session-title" className="text-lg font-bold text-slate-900">
+                  Delete Session?
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  <span className="font-semibold text-slate-900">{sessionPendingDelete.name}</span> and its
+                  game history and stats will be permanently removed.
+                </p>
+              </div>
+              <button
+                onClick={() => setSessionToDeleteId(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                aria-label="Cancel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex space-x-3">
+              <button
+                type="button"
+                onClick={() => setSessionToDeleteId(null)}
+                className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDeleteSession(sessionPendingDelete.id)}
+                className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl shadow transition"
+              >
+                Delete
+              </button>
+            </div>
           </div>
         </div>
       )}
