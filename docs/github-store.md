@@ -18,6 +18,8 @@ Reusable serverless text store for Vercel (`api/store.ts`) backed by a GitHub re
 | `VITE_STORE_PATH` | No | App sync path (default `pickleball-matchup/state.json`) |
 | `VITE_STORE_KEY` | No | Browser app's key matching `STORE_API_KEY` (not secret) |
 
+The app also writes a human-readable Markdown match report beside the JSON file, using the same path with a `.md` extension (for example, `pickleball-matchup/state.md`).
+
 For local testing, `npm run dev` now serves Vercel-style `/api/*` handlers too (via a small Vite middleware plugin). By default local dev uses `localStorage` only (cloud sync is skipped). To test cloud sync locally, copy `.env.example` to `.env.local`, fill in the values, set `VITE_ENABLE_CLOUD_SYNC=true`, and restart `npm run dev`.
 
 ## API
@@ -41,8 +43,9 @@ Other projects can call this same API with unique path prefixes, or copy `api/st
 
 `src/utils/cloudStore.ts` + `src/App.tsx` sync `players`, `settings`, and `sessions` to `VITE_STORE_PATH`:
 
+- The stored JSON is pretty-printed with two-space indentation. A companion Markdown file lists sessions, rounds, named teams, scores, and sitting-out players for easier reading in GitHub.
 - On load: fetch remote JSON with no-store, merge sessions by `id` (keeps the more progressed version), merge players by `id`. Poll remote every 5 seconds and on window focus/visibility/online so other devices stay in sync; only local changes trigger pushes.
 - On local changes: debounced `PUT` (800ms) to the store.
 - GET responses are sent with `Cache-Control: no-store` and fetch uses `cache: 'no-store'` with a cache-busting query param.
 - If the API is unavailable/unconfigured (e.g. local `vite`), the app continues using `localStorage` only.
-- Each save creates a GitHub commit, so history is available via git or `?history=1`.
+- Each sync writes the JSON and Markdown files as separate GitHub commits, so history is available via git or `?history=1`.

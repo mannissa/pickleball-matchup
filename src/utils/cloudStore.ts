@@ -13,6 +13,9 @@ interface CloudDocument {
 }
 
 const STORE_PATH = String(import.meta.env.VITE_STORE_PATH || 'pickleball-matchup/state.json');
+const READABLE_STORE_PATH = STORE_PATH.toLowerCase().endsWith('.json')
+  ? `${STORE_PATH.slice(0, -5)}.md`
+  : `${STORE_PATH}.md`;
 const STORE_KEY = String(import.meta.env.VITE_STORE_KEY || '');
 // In local dev, use localStorage by default. Set VITE_ENABLE_CLOUD_SYNC=true in
 // .env.local to test against the GitHub store through the local API middleware.
@@ -27,6 +30,46 @@ function storeHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (STORE_KEY) headers['x-store-key'] = STORE_KEY;
   return headers;
+}
+
+function readableSnapshot(snapshot: AppSnapshot): string {
+  const playerNames = new Map(snapshot.players.map(player => [player.id, player.name]));
+  const getName = (id: string) => playerNames.get(id) ?? id;
+  const lines = ['# Pickleball Match History', '', `Updated: ${new Date().toISOString()}`, ''];
+  const sortedSessions = [...snapshot.sessions].sort((a, b) => b.createdAt - a.createdAt);
+
+  if (sortedSessions.length === 0) lines.push('No sessions recorded.');
+
+  sortedSessions.forEach(session => {
+    lines.push(`## ${session.name}`, `Date: ${new Date(session.createdAt).toISOString().slice(0, 10)}`, '');
+    const rounds = [...session.rounds].sort((a, b) => a.roundNumber - b.roundNumber);
+
+    if (rounds.length === 0) {
+      lines.push('No matches recorded.', '');
+      return;
+    }
+
+    rounds.forEach(round => {
+      lines.push(`### Round ${round.roundNumber}`);
+      const matches = [...round.matches].sort((a, b) => a.courtNumber - b.courtNumber);
+      if (matches.length === 0) lines.push('No matches scheduled.');
+
+      matches.forEach(match => {
+        const team1 = match.team1.map(getName).join(' & ');
+        const team2 = match.team2.map(getName).join(' & ');
+        const score1 = match.score?.team1Score ?? 'TBD';
+        const score2 = match.score?.team2Score ?? 'TBD';
+        lines.push(`- Court ${match.courtNumber}: ${team1} ${score1} - ${score2} ${team2}`);
+      });
+
+      if (round.sittingOut.length > 0) {
+        lines.push(`- Sitting out: ${round.sittingOut.map(getName).join(', ')}`);
+      }
+      lines.push('');
+    });
+  });
+
+  return `${lines.join('\n')}\n`;
 }
 
 export async function fetchCloudSnapshot(): Promise<{
@@ -75,13 +118,17 @@ export async function fetchCloudSnapshot(): Promise<{
 export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
   if (!CLOUD_SYNC_ENABLED) return;
   try {
-    const content = JSON.stringify({
-      version: 1,
-      updatedAt: Date.now(),
-      players: snapshot.players,
-      settings: snapshot.settings,
-      sessions: snapshot.sessions,
-    });
+    const content = `${JSON.stringify(
+      {
+        version: 1,
+        updatedAt: Date.now(),
+        players: snapshot.players,
+        settings: snapshot.settings,
+        sessions: snapshot.sessions,
+      },
+      null,
+      2
+    )}\n`;
     const response = await fetch('/api/store', {
       method: 'PUT',
       cache: 'no-store',
@@ -94,6 +141,21 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
     });
     if (!response.ok) {
       console.warn('Cloud sync failed', response.status);
+      return;
+    }
+
+    const readableResponse = await fetch('/api/store', {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: storeHeaders(),
+      body: JSON.stringify({
+        path: READABLE_STORE_PATH,
+        content: readableSnapshot(snapshot),
+        message: `Update readable pickleball match history (${new Date().toISOString()})`,
+      }),
+    });
+    if (!readableResponse.ok) {
+      console.warn('Readable match history sync failed', readableResponse.status);
     }
   } catch (error) {
     console.warn('Cloud sync failed', error);
