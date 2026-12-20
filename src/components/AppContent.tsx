@@ -527,7 +527,7 @@ export function AppContent({
             {!hasActiveSession ? (
               <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-8 text-center space-y-4">
                 <img
-                  src="/pickleball-hero.jpg"
+                  src="/pickleball-matches.jpg"
                   alt="Yellow perforated pickleballs"
                   className="w-full max-w-md mx-auto h-44 sm:h-52 object-cover rounded-xl shadow-sm border border-slate-200"
                 />
