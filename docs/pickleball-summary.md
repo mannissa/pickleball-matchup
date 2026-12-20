@@ -15,7 +15,7 @@ Mobile-first single-page app for organizing pickleball doubles sessions with fai
 - `src/utils/cloudStore.ts` — GitHub cloud sync client: fetch/merge/push snapshot; `api/store.ts` — generic Vercel function for GitHub Contents API text storage (GET/PUT/DELETE, `?history=1`).
 - `src/types/index.ts` — domain types. `MatchScore` scores are optional (`undefined` = TBD); `completed = both scores entered`. `SessionState.completed` marks explicitly finished sessions; `SessionState.targetScore` stores 11/15/21 (default 11).
 - `src/utils/rotations.ts` — pure logic:
-  - `generateSocialRound`: prioritizes players with most sits, greedily avoids repeat partners/opponents.
+  - `generateSocialRound`: prevents back-to-back sit-outs when court capacity allows, blocks back-to-back partnerships, minimizes historical partner repeats for each round, and prefers fresh opponents.
   - `computePlayerStats`: wins/losses/points/sits stats per player.
   - `isSessionFinished`: true when session is marked complete or every scheduled match has a final score.
 - `src/utils/storage.ts` — localStorage keys `pb_players_v1`, `pb_settings_v1`, `pb_sessions_v1`, `pb_history_v1`. `loadSessions` migrates legacy `0-0` incomplete scores to TBD. `playSound` uses Web Audio API.
@@ -24,16 +24,16 @@ Mobile-first single-page app for organizing pickleball doubles sessions with fai
 ## Tabs / Behavior
 Bottom navigation order: **Players**, **Matches**, (**Standings** only when a session is active), **History**, **Settings**.
 
-- **Players** — starts here when there is no active session. Shows **Choose Players for Next Session** at the top (selected players alphabetically; Select All / Clear) and the **All Players** running list underneath (alphabetical plain list persisted across sessions; add single/batch, tap a row to toggle next-session selection, X to remove; duplicates are prevented case-insensitively). New players are selected for the next session by default. Current-session game stats appear only while a session is active.
+- **Players** — starts here when there is no active session. Shows **Choose Players for Next Session** at the top (selected players alphabetically; Select All / Clear) and the **All Players** running list underneath (alphabetical, persisted across sessions; inactive players can be added with +, and the trash button removes them; duplicates are prevented case-insensitively). New single and batch additions are selected for the next session by default. Current-session game stats appear only while a session is active.
 - **Matches (active session)**
   - New session modal lets you pick the session name, number of courts, and target score (`11`, `15`, or `21`, default `11`, stored as `SessionState.targetScore`). The active session header shows the target score.
   - Session creation pre-generates enough rounds for 5 upcoming matches and a `useEffect` tops up rounds as scores are logged.
   - **Logged Scores** (completed matches grouped by round with resting players) + **Upcoming Matches** (next 5, grouped by round with resting players).
-  - Scores are direct inline text inputs (blank/TBD placeholder, no leading zero, digits only). `ScoreInput` keeps local draft and commits on blur/Enter. Entering both scores marks match Final; clearing one returns it to upcoming.
+  - Scores are direct inline text inputs (blank/TBD placeholder, no leading zero, digits only); new matches start at TBD and legacy incomplete `0-0` defaults migrate to TBD. `ScoreInput` keeps local draft and commits on blur/Enter. Entering both scores marks match Final; clearing one returns it to upcoming.
   - No Generate Next Round button. `Finish Session` marks the session completed, clears the active session, shows a session summary popup (players, games, target score, winner, standings table) with Close/X buttons, then returns the Matches tab to the empty state; finished session stats remain in History.
 - **Standings** — active-session leaderboard table; the tab is hidden when there is no active session.
 - **History** — only finished/completed sessions (active in-progress excluded). Collapsed card: date, name, winner (top rank), # people, # courts, # played games. `Show More`/`Show Less` expands session stats table + played-games breakdown (skips unplayed matches). Trash button deletes a session after a confirmation modal.
-- **Settings** — sunlight high-contrast mode (CSS overrides in `src/index.css`), sound toggle.
+- **Settings** — sunlight high-contrast mode (CSS overrides in `src/index.css`), sound toggle, and a collapsed-by-default **Match Order (Debug)** dump. `Show Me` expands the read-only match list; sessions are newest first, with rounds and courts in ascending order.
 - Tailwind v4 via `@tailwindcss/vite`; no `tailwind.config.*`; global styles/tokens in `src/index.css`.
 
 ## Conventions / Gotchas

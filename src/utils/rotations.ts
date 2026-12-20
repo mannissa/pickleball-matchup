@@ -1,10 +1,13 @@
-import type { Player, Round, Match, PlayerStats, SessionState } from '../types';
+import type { Player, Round, Match, PlayerStats, SessionState, TournamentSettings } from '../types';
 
 export function isSessionFinished(sess: SessionState): boolean {
   return (
     sess.completed === true ||
     (sess.rounds.length > 0 &&
-      sess.rounds.every(r => r.matches.length > 0 && r.matches.every(m => m.score?.completed)))
+      sess.rounds.every(round =>
+        round.matches.length > 0 &&
+        round.matches.every(match => match.score?.completed)
+      ))
   );
 }
 
@@ -90,7 +93,10 @@ export function computePlayerStats(players: Player[], rounds: Round[]): PlayerSt
 /**
  * Social Play Round Generator:
  * Takes active players, number of courts, previous rounds history, and generates optimal doubles matches.
- * Minimizes repeat partners and opponents while prioritizing players who have sat out the most.
+ * Rules enforced:
+ * - Minimizes repeat partners and opponents across all previous rounds.
+ * - NO back-to-back partners (cannot be partners in the immediately preceding round).
+ * - NO back-to-back sit-outs (anyone who sat out the previous round cannot sit out this round).
  */
 export function generateSocialRound(
   activePlayers: Player[],
@@ -101,7 +107,22 @@ export function generateSocialRound(
   const neededPlayers = numCourts * 4;
   const pool = [...activePlayers.filter(p => p.active)];
 
-  // Gather past pairing & opponent statistics
+  // Identify who sat out in the very last round (if any) to prevent consecutive sits
+  const lastRound = existingRounds.length > 0 ? existingRounds[existingRounds.length - 1] : null;
+  const satOutLastRound = new Set(lastRound ? lastRound.sittingOut : []);
+
+  // Identify who were partners in the very last round
+  const lastRoundPartners = new Map<string, string>(); // playerId -> partnerId
+  if (lastRound) {
+    lastRound.matches.forEach(m => {
+      lastRoundPartners.set(m.team1[0], m.team1[1]);
+      lastRoundPartners.set(m.team1[1], m.team1[0]);
+      lastRoundPartners.set(m.team2[0], m.team2[1]);
+      lastRoundPartners.set(m.team2[1], m.team2[0]);
+    });
+  }
+
+  // Gather historical partner & opponent counts
   const partnerCount: Record<string, Record<string, number>> = {};
   const opponentCount: Record<string, Record<string, number>> = {};
   const sitsCount: Record<string, number> = {};
@@ -120,13 +141,11 @@ export function generateSocialRound(
       const [p1, p2] = m.team1;
       const [p3, p4] = m.team2;
 
-      // Partners
       if (partnerCount[p1]) partnerCount[p1][p2] = (partnerCount[p1][p2] || 0) + 1;
       if (partnerCount[p2]) partnerCount[p2][p1] = (partnerCount[p2][p1] || 0) + 1;
       if (partnerCount[p3]) partnerCount[p3][p4] = (partnerCount[p3][p4] || 0) + 1;
       if (partnerCount[p4]) partnerCount[p4][p3] = (partnerCount[p4][p3] || 0) + 1;
 
-      // Opponents
       [p1, p2].forEach(pa => {
         [p3, p4].forEach(pb => {
           if (opponentCount[pa]) opponentCount[pa][pb] = (opponentCount[pa][pb] || 0) + 1;
@@ -136,61 +155,105 @@ export function generateSocialRound(
     });
   });
 
-  // Sort pool by sits (descending) so players who sat out more get priority, then random shuffle for ties
-  pool.sort((a, b) => {
-    const diff = (sitsCount[b.id] || 0) - (sitsCount[a.id] || 0);
-    if (diff !== 0) return diff;
-    return Math.random() - 0.5;
-  });
+  const randomOrder = new Map(pool.map(player => [player.id, Math.random()]));
+  const bySitCount = (a: Player, b: Player) => {
+    const sitDiff = (sitsCount[b.id] || 0) - (sitsCount[a.id] || 0);
+    if (sitDiff !== 0) return sitDiff;
+    return randomOrder.get(a.id)! - randomOrder.get(b.id)!;
+  };
+  const returningSitters = pool
+    .filter(player => satOutLastRound.has(player.id))
+    .sort(bySitCount);
+  const otherPlayers = pool
+    .filter(player => !satOutLastRound.has(player.id))
+    .sort(bySitCount);
+  const orderedPool = [...returningSitters, ...otherPlayers];
 
-  const playingCount = Math.min(pool.length, neededPlayers);
-  const selectedPlayers = pool.slice(0, playingCount);
-  const sittingOutIds = pool.slice(playingCount).map(p => p.id);
+  const playingCount = Math.floor(Math.min(pool.length, neededPlayers) / 4) * 4;
+  const selectedPlayers = orderedPool.slice(0, playingCount);
+  const sittingOutIds = orderedPool.slice(playingCount).map(p => p.id);
 
   const matches: Match[] = [];
-  let courtIdx = 1;
-  const unassigned = [...selectedPlayers];
+  type PartnerPairing = { pairs: Array<[Player, Player]>; repeatCount: number };
+  const pairingCache = new Map<string, PartnerPairing | null>();
+  const findPartnerPairs = (remaining: Player[]): PartnerPairing | null => {
+    if (remaining.length === 0) return { pairs: [], repeatCount: 0 };
+    const key = JSON.stringify(remaining.map(player => player.id).sort());
+    if (pairingCache.has(key)) return pairingCache.get(key)!;
 
-  while (unassigned.length >= 4 && courtIdx <= numCourts) {
-    const p1 = unassigned.shift()!;
+    const options = remaining.map(player => ({
+      player,
+      partners: remaining
+        .filter(candidate =>
+          candidate.id !== player.id && lastRoundPartners.get(player.id) !== candidate.id
+        )
+        .sort((a, b) => {
+          const countDiff =
+            (partnerCount[player.id]?.[a.id] || 0) - (partnerCount[player.id]?.[b.id] || 0);
+          return countDiff || randomOrder.get(a.id)! - randomOrder.get(b.id)!;
+        }),
+    }));
+    options.sort((a, b) => a.partners.length - b.partners.length);
+    if (options[0].partners.length === 0) {
+      pairingCache.set(key, null);
+      return null;
+    }
 
-    unassigned.sort((a, b) => {
-      const countA = partnerCount[p1.id]?.[a.id] || 0;
-      const countB = partnerCount[p1.id]?.[b.id] || 0;
-      if (countA !== countB) return countA - countB;
-      return Math.random() - 0.5;
+    const { player, partners } = options[0];
+    let bestPairing: PartnerPairing | null = null;
+    for (const partner of partners) {
+      const partnerRepeatCount = partnerCount[player.id]?.[partner.id] || 0;
+      if (bestPairing && partnerRepeatCount >= bestPairing.repeatCount) continue;
+      const nextPairing = findPartnerPairs(
+        remaining.filter(candidate => candidate.id !== player.id && candidate.id !== partner.id)
+      );
+      if (!nextPairing) continue;
+
+      const repeatCount = partnerRepeatCount + nextPairing.repeatCount;
+      if (!bestPairing || repeatCount < bestPairing.repeatCount) {
+        bestPairing = {
+          pairs: [[player, partner], ...nextPairing.pairs],
+          repeatCount,
+        };
+      }
+      if (bestPairing.repeatCount === 0) break;
+    }
+
+    pairingCache.set(key, bestPairing);
+    return bestPairing;
+  };
+
+  const bestPairing = findPartnerPairs(selectedPlayers);
+  if (!bestPairing && selectedPlayers.length > 0) {
+    throw new Error('Unable to generate a round without back-to-back partners.');
+  }
+
+  const availablePairs = bestPairing?.pairs ?? [];
+  for (let courtIdx = 1; availablePairs.length >= 2 && courtIdx <= numCourts; courtIdx++) {
+    const [team1] = availablePairs.splice(0, 1);
+    let bestOpponentIndex = 0;
+    let bestOpponentScore = Number.POSITIVE_INFINITY;
+
+    availablePairs.forEach(([a, b], index) => {
+      const score =
+        (opponentCount[team1[0].id]?.[a.id] || 0) +
+        (opponentCount[team1[0].id]?.[b.id] || 0) +
+        (opponentCount[team1[1].id]?.[a.id] || 0) +
+        (opponentCount[team1[1].id]?.[b.id] || 0);
+      if (score < bestOpponentScore) {
+        bestOpponentScore = score;
+        bestOpponentIndex = index;
+      }
     });
-    const p2 = unassigned.shift()!;
-
-    unassigned.sort((a, b) => {
-      const oppA = (opponentCount[p1.id]?.[a.id] || 0) + (opponentCount[p2.id]?.[a.id] || 0);
-      const oppB = (opponentCount[p1.id]?.[b.id] || 0) + (opponentCount[p2.id]?.[b.id] || 0);
-      if (oppA !== oppB) return oppA - oppB;
-      return Math.random() - 0.5;
-    });
-    const p3 = unassigned.shift()!;
-
-    unassigned.sort((a, b) => {
-      const pCountA = partnerCount[p3.id]?.[a.id] || 0;
-      const pCountB = partnerCount[p3.id]?.[b.id] || 0;
-      if (pCountA !== pCountB) return pCountA - pCountB;
-      return Math.random() - 0.5;
-    });
-    const p4 = unassigned.shift()!;
+    const [team2] = availablePairs.splice(bestOpponentIndex, 1);
 
     matches.push({
       id: `m_${nextRoundNumber}_c${courtIdx}_${Date.now()}`,
       courtNumber: courtIdx,
-      team1: [p1.id, p2.id],
-      team2: [p3.id, p4.id],
+      team1: [team1[0].id, team1[1].id],
+      team2: [team2[0].id, team2[1].id],
       score: { completed: false },
     });
-
-    courtIdx++;
-  }
-
-  if (unassigned.length > 0) {
-    unassigned.forEach(p => sittingOutIds.push(p.id));
   }
 
   return {
@@ -199,6 +262,144 @@ export function generateSocialRound(
     matches,
     sittingOut: sittingOutIds,
     timestamp: Date.now(),
+    mode: 'social',
   };
 }
 
+/**
+ * Tournament Seeding Round Generator
+ */
+export function generateTournamentSeedingRound(
+  activePlayers: Player[],
+  numCourts: number,
+  existingRounds: Round[],
+  nextRoundNumber: number
+): Round {
+  const round = generateSocialRound(activePlayers, numCourts, existingRounds, nextRoundNumber);
+  round.mode = 'tournament';
+  return round;
+}
+
+export interface TournamentStandingsRow {
+  playerId: string;
+  name: string;
+  gamesPlayed: number;
+  wins: number;
+  losses: number;
+  winRate: number;
+  pointsFor: number;
+  pointsAgainst: number;
+  pointDiff: number;
+  rank: number;
+}
+
+export function computeTournamentStandings(players: Player[], rounds: Round[]): TournamentStandingsRow[] {
+  const stats = computePlayerStats(players, rounds);
+
+  stats.sort((a, b) => {
+    if (b.wins !== a.wins) return b.wins - a.wins;
+    if (b.pointDiff !== a.pointDiff) return b.pointDiff - a.pointDiff;
+    if (b.pointsFor !== a.pointsFor) return b.pointsFor - a.pointsFor;
+    return a.gamesPlayed - b.gamesPlayed;
+  });
+
+  return stats.map((s, idx) => ({
+    ...s,
+    rank: idx + 1,
+  }));
+}
+
+export function generateBracketRounds(
+  standings: TournamentStandingsRow[],
+  numCourts: number,
+  nextRoundNumber: number,
+  settings: TournamentSettings
+): Round[] {
+  const rounds: Round[] = [];
+  const topPlayers = standings.slice(0, Math.min(standings.length, numCourts * 4));
+
+  if (topPlayers.length < 4) {
+    return [];
+  }
+
+  const matches: Match[] = [];
+  if (topPlayers.length >= 8 && numCourts >= 2) {
+    const p1 = topPlayers[0].playerId;
+    const p2 = topPlayers[1].playerId;
+    const p3 = topPlayers[2].playerId;
+    const p4 = topPlayers[3].playerId;
+    const p5 = topPlayers[4].playerId;
+    const p6 = topPlayers[5].playerId;
+    const p7 = topPlayers[6].playerId;
+    const p8 = topPlayers[7].playerId;
+
+    if (settings.bracketFormat === 'balanced_pairs') {
+      matches.push({
+        id: `bracket_sf1_${Date.now()}`,
+        courtNumber: 1,
+        team1: [p1, p8],
+        team2: [p4, p5],
+        score: { completed: false },
+      });
+      matches.push({
+        id: `bracket_sf2_${Date.now()}`,
+        courtNumber: 2,
+        team1: [p2, p7],
+        team2: [p3, p6],
+        score: { completed: false },
+      });
+    } else {
+      matches.push({
+        id: `bracket_sf1_${Date.now()}`,
+        courtNumber: 1,
+        team1: [p1, p2],
+        team2: [p7, p8],
+        score: { completed: false },
+      });
+      matches.push({
+        id: `bracket_sf2_${Date.now()}`,
+        courtNumber: 2,
+        team1: [p3, p4],
+        team2: [p5, p6],
+        score: { completed: false },
+      });
+    }
+
+    const sitting = topPlayers.slice(8).map(p => p.playerId);
+    rounds.push({
+      id: `round_bracket_semis_${Date.now()}`,
+      roundNumber: nextRoundNumber,
+      matches,
+      sittingOut: sitting,
+      timestamp: Date.now(),
+      mode: 'tournament',
+      stageName: 'Championship Semifinals',
+    });
+  } else {
+    const p1 = topPlayers[0].playerId;
+    const p2 = topPlayers[1].playerId;
+    const p3 = topPlayers[2].playerId;
+    const p4 = topPlayers[3].playerId;
+
+    matches.push({
+      id: `bracket_final_${Date.now()}`,
+      courtNumber: 1,
+      team1: [p1, p3],
+      team2: [p2, p4],
+      score: { completed: false },
+    });
+
+    const sitting = topPlayers.slice(4).map(p => p.playerId);
+    rounds.push({
+      id: `round_bracket_final_${Date.now()}`,
+      roundNumber: nextRoundNumber,
+      matches,
+      sittingOut: sitting,
+      timestamp: Date.now(),
+      mode: 'tournament',
+      stageName: 'Championship Final',
+    });
+  }
+
+  return rounds;
+}

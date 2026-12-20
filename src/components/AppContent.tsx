@@ -92,6 +92,7 @@ export function AppContent({
   const [playerAddError, setPlayerAddError] = useState('');
   const [batchAddError, setBatchAddError] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
+  const [showMatchDebug, setShowMatchDebug] = useState(false);
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
   const [finishedSession, setFinishedSession] = useState<SessionState | null>(null);
 
@@ -307,6 +308,25 @@ export function AppContent({
 
   // History only includes past (completed) sessions, never the in-progress active session
   const historySessions = sessions.filter(isSessionFinished);
+  const historyMatchDump = [...historySessions]
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .flatMap(sess => [
+      `Session: ${sess.name}`,
+      ...[...sess.rounds]
+        .sort((a, b) => a.roundNumber - b.roundNumber)
+        .flatMap(round =>
+          [...round.matches]
+            .sort((a, b) => a.courtNumber - b.courtNumber)
+            .map(match => {
+              const team1Score = match.score?.team1Score ?? 'TBD';
+              const team2Score = match.score?.team2Score ?? 'TBD';
+              const team1 = match.team1.map(getPlayerName).join(' & ');
+              const team2 = match.team2.map(getPlayerName).join(' & ');
+              return `Round ${round.roundNumber}, Court ${match.courtNumber}: ${team1} ${team1Score}-${team2Score} ${team2}`;
+            })
+        ),
+    ])
+    .join('\n');
   const sessionPendingDelete = sessionToDeleteId
     ? sessions.find(s => s.id === sessionToDeleteId) ?? null
     : null;
@@ -652,11 +672,37 @@ export function AppContent({
                   </div>
                 </div>
 
+                <form onSubmit={handleAddPlayer} className="space-y-1.5">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newPlayerName}
+                      onChange={e => {
+                        setNewPlayerName(e.target.value);
+                        if (playerAddError) setPlayerAddError('');
+                      }}
+                      placeholder="Add a player to the next session"
+                      aria-label="New player name"
+                      className="flex-1 bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
+                    />
+                    <button
+                      type="submit"
+                      className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition flex items-center space-x-1"
+                    >
+                      <Plus className="w-5 h-5" />
+                      <span className="hidden sm:inline">Add Player</span>
+                    </button>
+                  </div>
+                  {playerAddError && (
+                    <p className="text-xs font-semibold text-rose-600">{playerAddError}</p>
+                  )}
+                </form>
+
                 {nextSessionPlayers.length === 0 ? (
                   <p className="text-sm text-slate-500 text-center py-4">
                     {players.length === 0
-                      ? 'Add players below to choose who\'s playing next.'
-                      : 'No players selected yet. Tap players in All Players below to add them.'}
+                      ? 'Add players above to choose who\'s playing next.'
+                      : 'No players selected yet. Add a new player above or select existing players below.'}
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
@@ -712,32 +758,6 @@ export function AppContent({
                   </div>
                 </div>
 
-                {/* Add Player Form */}
-                <form onSubmit={handleAddPlayer} className="space-y-1.5">
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={newPlayerName}
-                      onChange={e => {
-                        setNewPlayerName(e.target.value);
-                        if (playerAddError) setPlayerAddError('');
-                      }}
-                      placeholder="Enter player name (e.g. Chris P.)"
-                      className="flex-1 bg-white border border-slate-300 rounded-xl px-4 py-3 text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500 shadow-2xs"
-                    />
-                    <button
-                      type="submit"
-                      className="px-6 py-3 bg-emerald-600 hover:bg-emerald-700 text-white font-semibold rounded-xl shadow transition flex items-center space-x-1"
-                    >
-                      <Plus className="w-5 h-5" />
-                      <span className="hidden sm:inline">Add Player</span>
-                    </button>
-                  </div>
-                  {playerAddError && (
-                    <p className="text-xs font-semibold text-rose-600">{playerAddError}</p>
-                  )}
-                </form>
-
                 {sortedPlayers.length === 0 ? (
                   <p className="text-sm text-slate-500 text-center py-3">
                     Add players to build your running list.
@@ -749,30 +769,20 @@ export function AppContent({
                         key={player.id}
                         className="flex items-center justify-between gap-2 px-3 py-2.5 bg-white"
                       >
-                        <button
-                          type="button"
-                          onClick={() => togglePlayerActive(player.id)}
-                          aria-pressed={player.active}
-                          title={
-                            player.active
-                              ? `Remove ${player.name} from next session`
-                              : `Add ${player.name} to next session`
-                          }
-                          className="flex items-center gap-2.5 min-w-0 text-left flex-1"
-                        >
-                          <span
-                            className={`w-5 h-5 rounded-md flex items-center justify-center shrink-0 border transition ${
-                              player.active
-                                ? 'bg-emerald-600 border-emerald-600 text-white'
-                                : 'bg-white border-slate-300 text-transparent'
-                            }`}
+                        <span className="card-contrast font-semibold text-slate-900 text-sm truncate flex-1">
+                          {player.name}
+                        </span>
+                        {!player.active && (
+                          <button
+                            type="button"
+                            onClick={() => togglePlayerActive(player.id)}
+                            className="p-1.5 text-emerald-600 hover:text-emerald-700 rounded-lg transition"
+                            title={`Add ${player.name} to next session`}
+                            aria-label={`Add ${player.name} to next session`}
                           >
-                            <Check className="w-3.5 h-3.5" />
-                          </span>
-                          <span className="card-contrast font-semibold text-slate-900 text-sm truncate">
-                            {player.name}
-                          </span>
-                        </button>
+                            <Plus className="w-4 h-4" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => deletePlayer(player.id)}
@@ -780,7 +790,7 @@ export function AppContent({
                           title={`Remove ${player.name}`}
                           aria-label={`Remove ${player.name}`}
                         >
-                          <X className="w-4 h-4" />
+                          <Trash2 className="w-4 h-4" />
                         </button>
                       </li>
                     ))}
@@ -1098,6 +1108,34 @@ export function AppContent({
                   <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
                 </button>
               </div>
+            </div>
+
+            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-slate-900">Match Order (Debug)</h3>
+                  <p className="text-xs text-slate-500">Chronological match dump</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowMatchDebug(show => !show)}
+                  aria-expanded={showMatchDebug}
+                  aria-controls="history-match-dump"
+                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                >
+                  {showMatchDebug ? 'Show Less' : 'Show Me'}
+                </button>
+              </div>
+              {showMatchDebug && (
+                <textarea
+                  id="history-match-dump"
+                  readOnly
+                  value={historyMatchDump || 'No matches in history.'}
+                  rows={8}
+                  className="w-full mt-3 rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  aria-label="Historical matches in chronological order"
+                />
+              )}
             </div>
           </div>
         )}
