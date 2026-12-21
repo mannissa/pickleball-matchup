@@ -6,6 +6,7 @@ const STORAGE_KEYS = {
   SESSIONS: 'pb_sessions_v1',
   DELETED_SESSIONS: 'pb_deleted_sessions_v1',
   DELETED_PLAYER_NAMES: 'pb_deleted_player_names_v1',
+  RESTORE_JASON_TOMBSTONE: 'pb_migration_restore_jason_tombstone_v1',
   ACTIVE_SESSION: 'pb_active_session_v1',
 };
 
@@ -115,11 +116,14 @@ export function saveDeletedSessionIds(ids: string[]): void {
 export function loadDeletedPlayerNames(): string[] {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.DELETED_PLAYER_NAMES);
-    if (!data) return [];
-    const parsed: unknown = JSON.parse(data);
-    return Array.isArray(parsed)
+    const parsed: unknown = data ? JSON.parse(data) : [];
+    const names = Array.isArray(parsed)
       ? parsed.filter((name): name is string => typeof name === 'string')
       : [];
+    if (localStorage.getItem(STORAGE_KEYS.RESTORE_JASON_TOMBSTONE) === '1') return names;
+
+    localStorage.setItem(STORAGE_KEYS.RESTORE_JASON_TOMBSTONE, '1');
+    return names.filter(name => name.trim().toLowerCase() !== 'jason');
   } catch {
     return [];
   }
