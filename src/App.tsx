@@ -4,11 +4,13 @@ import {
   loadDeletedSessionIds,
   loadDeletedPlayerNames,
   loadPlayers,
+  loadArchivedPlayers,
   loadSessions,
   loadSettings,
   saveDeletedSessionIds,
   saveDeletedPlayerNames,
   savePlayers,
+  saveArchivedPlayers,
   saveSessions,
   saveSettings,
 } from './utils/storage';
@@ -46,6 +48,7 @@ export function App() {
   const [initialSnapshot] = useState<AppSnapshot>(() => {
     const snapshot: AppSnapshot = {
       players: withoutLegacyRemovedPlayers(loadPlayers()),
+      archivedPlayers: loadArchivedPlayers(),
       settings: loadSettings(),
       sessions: loadSessions(),
       deletedSessionIds: loadDeletedSessionIds(),
@@ -54,6 +57,9 @@ export function App() {
     return mergeSnapshots(snapshot, snapshot, true);
   });
   const [players, setPlayers] = useState<Player[]>(() => initialSnapshot.players);
+  const [archivedPlayers, setArchivedPlayers] = useState<Player[]>(
+    () => initialSnapshot.archivedPlayers
+  );
   const [settings, setSettings] = useState<AppSettings>(() => initialSnapshot.settings);
   const [sessions, setSessions] = useState<SessionState[]>(() => initialSnapshot.sessions);
   const [deletedSessionIds, setDeletedSessionIds] = useState<string[]>(
@@ -69,6 +75,7 @@ export function App() {
 
   const stateRef = useRef<AppSnapshot>({
     players,
+    archivedPlayers,
     settings,
     sessions,
     deletedSessionIds,
@@ -76,8 +83,15 @@ export function App() {
   });
 
   useEffect(() => {
-    stateRef.current = { players, settings, sessions, deletedSessionIds, deletedPlayerNames };
-  }, [players, settings, sessions, deletedSessionIds, deletedPlayerNames]);
+    stateRef.current = {
+      players,
+      archivedPlayers,
+      settings,
+      sessions,
+      deletedSessionIds,
+      deletedPlayerNames,
+    };
+  }, [players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames]);
 
   const hadLocalPlayersRef = useRef(
     typeof localStorage !== 'undefined' && localStorage.getItem('pb_players_v1') !== null
@@ -94,6 +108,9 @@ export function App() {
       const current = stateRef.current;
       if (JSON.stringify(merged.players) !== JSON.stringify(current.players)) {
         setPlayers(merged.players);
+      }
+      if (JSON.stringify(merged.archivedPlayers) !== JSON.stringify(current.archivedPlayers)) {
+        setArchivedPlayers(merged.archivedPlayers);
       }
       if (JSON.stringify(merged.settings) !== JSON.stringify(current.settings)) {
         setSettings(merged.settings);
@@ -192,6 +209,10 @@ export function App() {
     savePlayers(players);
   }, [players]);
 
+  useEffect(() => {
+    saveArchivedPlayers(archivedPlayers);
+  }, [archivedPlayers]);
+
   // Save settings
   useEffect(() => {
     saveSettings(settings);
@@ -215,6 +236,7 @@ export function App() {
     if (!cloudSyncEnabled) return;
     const snapshot: AppSnapshot = {
       players,
+      archivedPlayers,
       settings,
       sessions,
       deletedSessionIds,
@@ -227,12 +249,14 @@ export function App() {
       void pushCloudSnapshot(snapshot);
     }, 800);
     return () => clearTimeout(timer);
-  }, [players, settings, sessions, deletedSessionIds, deletedPlayerNames, cloudSyncEnabled]);
+  }, [players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames, cloudSyncEnabled]);
 
   return (
     <AppContent
       players={players}
       setPlayers={setPlayers}
+      archivedPlayers={archivedPlayers}
+      setArchivedPlayers={setArchivedPlayers}
       settings={settings}
       setSettings={setSettings}
       sessions={sessions}

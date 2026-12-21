@@ -18,6 +18,8 @@ import { buildSessionMatchupDebug } from '../utils/matchupDebug';
 interface AppProps {
   players: Player[];
   setPlayers: React.Dispatch<React.SetStateAction<Player[]>>;
+  archivedPlayers: Player[];
+  setArchivedPlayers: React.Dispatch<React.SetStateAction<Player[]>>;
   settings: AppSettings;
   setSettings: React.Dispatch<React.SetStateAction<AppSettings>>;
   sessions: SessionState[];
@@ -33,7 +35,7 @@ function normalizePlayerName(name: string): string {
 }
 
 const PLACING_RULE_DESCRIPTION =
-  'Placing is based on win percentage (wins / games played), then average point differential ((points for - points against) / games played).';
+  'Placing is based on win percentage (wins / games played). If win percentage is tied, the higher average point differential ((points for - points against) / games played) ranks higher.';
 
 function averagePointDiff(stats: PlayerStats): number {
   return stats.gamesPlayed > 0 ? stats.pointDiff / stats.gamesPlayed : 0;
@@ -151,6 +153,8 @@ function PercentInput({
 export function AppContent({
   players,
   setPlayers,
+  archivedPlayers,
+  setArchivedPlayers,
   settings,
   setSettings,
   sessions,
@@ -187,6 +191,7 @@ export function AppContent({
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [showMatchDebug, setShowMatchDebug] = useState(false);
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
+  const [playerToDeleteId, setPlayerToDeleteId] = useState<string | null>(null);
   const [finishedSession, setFinishedSession] = useState<SessionState | null>(null);
 
   // New session modal state
@@ -213,14 +218,22 @@ export function AppContent({
       setPlayerAddError(`${name} is already in the list.`);
       return;
     }
-    const newPlayer: Player = {
-      id: 'p_' + Date.now() + Math.random().toString(36).substring(2, 6),
-      name,
-      active: true,
-      playPercentage: 100,
-      createdAt: Date.now(),
-    };
+    const archivedPlayer = archivedPlayers.find(
+      player => normalizePlayerName(player.name) === normalizePlayerName(name)
+    );
+    const newPlayer: Player = archivedPlayer
+      ? { ...archivedPlayer, active: true }
+      : {
+          id: 'p_' + Date.now() + Math.random().toString(36).substring(2, 6),
+          name,
+          active: true,
+          playPercentage: 100,
+          createdAt: Date.now(),
+        };
     setPlayers(prev => [...prev, newPlayer]);
+    if (archivedPlayer) {
+      setArchivedPlayers(prev => prev.filter(player => player.id !== archivedPlayer.id));
+    }
     const normalizedName = normalizePlayerName(name);
     setDeletedPlayerNames(prev => prev.filter(deletedName => deletedName !== normalizedName));
     setNewPlayerName('');
@@ -249,15 +262,29 @@ export function AppContent({
       return;
     }
 
-    const added: Player[] = uniqueNames.map((name, i) => ({
-      id: 'p_' + Date.now() + '_' + i,
-      name,
-      active: true,
-      playPercentage: 100,
-      createdAt: Date.now() + i,
-    }));
+    const archivedByName = new Map(
+      archivedPlayers.map(player => [normalizePlayerName(player.name), player])
+    );
+    const restoredIds = new Set<string>();
+    const added: Player[] = uniqueNames.map((name, i) => {
+      const archivedPlayer = archivedByName.get(normalizePlayerName(name));
+      if (archivedPlayer) {
+        restoredIds.add(archivedPlayer.id);
+        return { ...archivedPlayer, active: true };
+      }
+      return {
+        id: 'p_' + Date.now() + '_' + i,
+        name,
+        active: true,
+        playPercentage: 100,
+        createdAt: Date.now() + i,
+      };
+    });
 
     setPlayers(prev => [...prev, ...added]);
+    if (restoredIds.size > 0) {
+      setArchivedPlayers(prev => prev.filter(player => !restoredIds.has(player.id)));
+    }
     const addedNames = new Set(uniqueNames.map(normalizePlayerName));
     setDeletedPlayerNames(prev => prev.filter(name => !addedNames.has(name)));
     setBatchNames('');
@@ -283,6 +310,14 @@ export function AppContent({
     setPlayers(prev => prev.filter(p => p.id !== id));
     if (player) {
       const normalizedName = normalizePlayerName(player.name);
+      setArchivedPlayers(prev => [
+        ...prev.filter(
+          archived =>
+            archived.id !== player.id &&
+            normalizePlayerName(archived.name) !== normalizedName
+        ),
+        { ...player, active: false },
+      ]);
       setDeletedPlayerNames(prev =>
         prev.includes(normalizedName) ? prev : [...prev, normalizedName]
       );
@@ -537,13 +572,22 @@ export function AppContent({
     setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
   }, [activeSession, players, setActiveSession, setSessions]);
 
+  const activePlayerNames = new Set(players.map(player => normalizePlayerName(player.name)));
+  const knownPlayers = [
+    ...players,
+    ...archivedPlayers.filter(
+      player => !activePlayerNames.has(normalizePlayerName(player.name))
+    ),
+  ];
+  const activePlayerIds = new Set(players.map(player => player.id));
   const getPlayerName = (id: string) => {
-    const found = players.find(p => p.id === id);
+    const found = knownPlayers.find(p => p.id === id);
     return found ? found.name : 'Unknown';
   };
 
   const activePlayersList = players.filter(p => p.active);
-  const playerStats = computePlayerStats(players, activeSession?.rounds || []);
+  const playerStats = computePlayerStats(knownPlayers, activeSession?.rounds || [])
+    .filter(stats => activePlayerIds.has(stats.playerId) || stats.gamesPlayed > 0);
 
   // Active session is an unfinished session
   const hasActiveSession = !!activeSession && !isSessionFinished(activeSession);
@@ -562,11 +606,14 @@ export function AppContent({
     : sessions;
   const matchupDebugDump = debugSessionEntries.length
     ? debugSessionEntries
-        .map(entry => buildSessionMatchupDebug(players, entry.session, entry.label, allSessionsForDebug))
+        .map(entry => buildSessionMatchupDebug(knownPlayers, entry.session, entry.label, allSessionsForDebug))
         .join('\n\n' + '='.repeat(70) + '\n\n')
     : 'No sessions to debug.';
   const sessionPendingDelete = sessionToDeleteId
     ? sessions.find(s => s.id === sessionToDeleteId) ?? null
+    : null;
+  const playerPendingDelete = playerToDeleteId
+    ? players.find(player => player.id === playerToDeleteId) ?? null
     : null;
 
   const getSessionHistorySummary = (sess: SessionState) => {
@@ -576,12 +623,12 @@ export function AppContent({
         matches: round.matches.filter(match => isMatchCompleted(match)),
       }))
       .filter(round => round.matches.length > 0);
-    const sortedStats = [...computePlayerStats(players, completedRounds)].sort(comparePlayerStats);
+    const sortedStats = [...computePlayerStats(knownPlayers, completedRounds)].sort(comparePlayerStats);
     const playedStats = sortedStats.filter(s => s.gamesPlayed > 0);
     const winner = playedStats[0] ? playedStats[0].name : '—';
 
     const playerIds = new Set<string>();
-    const currentPlayerIds = new Set(players.map(player => player.id));
+    const currentPlayerIds = new Set(knownPlayers.map(player => player.id));
     const addCurrentPlayer = (id: string) => {
       if (currentPlayerIds.has(id)) playerIds.add(id);
     };
@@ -1171,7 +1218,7 @@ export function AppContent({
                         )}
                         <button
                           type="button"
-                          onClick={() => deletePlayer(player.id)}
+                          onClick={() => setPlayerToDeleteId(player.id)}
                           className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg transition"
                           title={`Remove ${player.name}`}
                           aria-label={`Remove ${player.name}`}
@@ -1830,6 +1877,59 @@ export function AppContent({
                 className="flex-1 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
               >
                 Regenerate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRM REMOVE PLAYER */}
+      {playerPendingDelete && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-50 flex items-center justify-center p-3 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="delete-player-title"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-start gap-3">
+              <div>
+                <h3 id="delete-player-title" className="text-lg font-bold text-slate-900">
+                  Remove Player?
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  <span className="font-semibold text-slate-900">{playerPendingDelete.name}</span> will be
+                  removed from All Players and won't be included in new sessions. Their saved match records
+                  and historical stats will remain.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlayerToDeleteId(null)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                aria-label="Cancel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex space-x-3">
+              <button
+                type="button"
+                onClick={() => setPlayerToDeleteId(null)}
+                className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  deletePlayer(playerPendingDelete.id);
+                  setPlayerToDeleteId(null);
+                }}
+                className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white font-semibold rounded-xl shadow transition"
+              >
+                Remove Player
               </button>
             </div>
           </div>

@@ -2,6 +2,7 @@ import type { Player, AppSettings, SessionState } from '../types';
 
 const STORAGE_KEYS = {
   PLAYERS: 'pb_players_v1',
+  ARCHIVED_PLAYERS: 'pb_archived_players_v1',
   SETTINGS: 'pb_settings_v1',
   SESSIONS: 'pb_sessions_v1',
   DELETED_SESSIONS: 'pb_deleted_sessions_v1',
@@ -40,6 +41,25 @@ export function savePlayers(players: Player[]): void {
     localStorage.setItem(STORAGE_KEYS.PLAYERS, JSON.stringify(players));
   } catch (e) {
     console.error('Failed to save players to localStorage', e);
+  }
+}
+
+export function loadArchivedPlayers(): Player[] {
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.ARCHIVED_PLAYERS);
+    if (!data) return [];
+    const parsed: unknown = JSON.parse(data);
+    return Array.isArray(parsed) ? parsed as Player[] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveArchivedPlayers(players: Player[]): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.ARCHIVED_PLAYERS, JSON.stringify(players));
+  } catch (e) {
+    console.error('Failed to save archived players to localStorage', e);
   }
 }
 

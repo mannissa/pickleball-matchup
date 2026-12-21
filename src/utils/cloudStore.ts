@@ -3,6 +3,7 @@ import { isMatchCompleted } from './rotations';
 
 export interface AppSnapshot {
   players: Player[];
+  archivedPlayers: Player[];
   settings: AppSettings;
   sessions: SessionState[];
   deletedSessionIds: string[];
@@ -11,6 +12,7 @@ export interface AppSnapshot {
 
 interface CloudDocument {
   players?: unknown;
+  archivedPlayers?: unknown;
   settings?: unknown;
   sessions?: unknown;
   deletedSessionIds?: unknown;
@@ -68,6 +70,9 @@ export async function fetchCloudSnapshot(): Promise<{
       available: true,
       snapshot: {
         players: doc.players as Player[],
+        archivedPlayers: Array.isArray(doc.archivedPlayers)
+          ? doc.archivedPlayers as Player[]
+          : [],
         settings: doc.settings as AppSettings,
         sessions: doc.sessions as SessionState[],
         deletedSessionIds: Array.isArray(doc.deletedSessionIds)
@@ -91,6 +96,7 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
         version: 1,
         updatedAt: Date.now(),
         players: snapshot.players,
+        archivedPlayers: snapshot.archivedPlayers,
         settings: snapshot.settings,
         sessions: snapshot.sessions,
         deletedSessionIds: snapshot.deletedSessionIds,
@@ -176,18 +182,20 @@ function normalizeKnownPlayerIds(snapshot: AppSnapshot): AppSnapshot {
     ['jason', 'p2'],
   ]);
   const playerIds = new Map<string, string>();
-  snapshot.players.forEach(player => {
+  [...snapshot.players, ...snapshot.archivedPlayers].forEach(player => {
     const canonicalId = canonicalIds.get(normalizePlayerName(player.name));
     if (canonicalId && player.id !== canonicalId) playerIds.set(player.id, canonicalId);
   });
   if (playerIds.size === 0) return snapshot;
 
+  const normalizePlayerIds = (players: Player[]) => players.map(player => {
+    const id = playerIds.get(player.id);
+    return id ? { ...player, id } : player;
+  });
   return {
     ...snapshot,
-    players: snapshot.players.map(player => {
-      const id = playerIds.get(player.id);
-      return id ? { ...player, id } : player;
-    }),
+    players: normalizePlayerIds(snapshot.players),
+    archivedPlayers: normalizePlayerIds(snapshot.archivedPlayers),
     sessions: snapshot.sessions.map(session => remapSessionPlayers(session, playerIds)),
   };
 }
@@ -240,6 +248,15 @@ export function mergeSnapshots(
     players.push(player);
   });
 
+  const activePlayerNames = new Set(players.map(player => normalizePlayerName(player.name)));
+  const archivedByName = new Map<string, Player>();
+  [...remote.archivedPlayers, ...local.archivedPlayers].forEach(player => {
+    const key = normalizePlayerName(player.name);
+    if (!key || activePlayerNames.has(key)) return;
+    archivedByName.set(key, { ...player, active: false });
+  });
+  const archivedPlayers = [...archivedByName.values()];
+
   const playerIds = new Map<string, string>();
   const addPlayerIdMappings = (sourcePlayers: Player[]) => {
     sourcePlayers.forEach(player => {
@@ -273,6 +290,7 @@ export function mergeSnapshots(
 
   return {
     players,
+    archivedPlayers,
     settings: local.settings,
     sessions,
     deletedSessionIds,
