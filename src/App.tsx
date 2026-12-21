@@ -46,11 +46,15 @@ function withoutLegacyDeletedPlayerNames(names: string[]): string[] {
 
 export function App() {
   const [initialSnapshot] = useState<AppSnapshot>(() => {
+    const sessions = loadSessions();
+    const loadedPlayers = withoutLegacyRemovedPlayers(loadPlayers());
     const snapshot: AppSnapshot = {
-      players: withoutLegacyRemovedPlayers(loadPlayers()),
+      players: findActiveSession(sessions)
+        ? loadedPlayers
+        : loadedPlayers.map(player => ({ ...player, active: false })),
       archivedPlayers: loadArchivedPlayers(),
       settings: loadSettings(),
-      sessions: loadSessions(),
+      sessions,
       deletedSessionIds: loadDeletedSessionIds(),
       deletedPlayerNames: withoutLegacyDeletedPlayerNames(loadDeletedPlayerNames()),
     };
@@ -96,6 +100,7 @@ export function App() {
   const hadLocalPlayersRef = useRef(
     typeof localStorage !== 'undefined' && localStorage.getItem('pb_players_v1') !== null
   );
+  const initialCloudSyncResolvedRef = useRef(false);
   const cloudSyncEnabledRef = useRef(false);
   const lastSyncedJsonRef = useRef<string | null>(null);
 
@@ -137,6 +142,8 @@ export function App() {
       if (cancelled) return;
       const result = await fetchCloudSnapshot();
       if (cancelled || !result.available) return;
+      const isInitialSync = !initialCloudSyncResolvedRef.current;
+      initialCloudSyncResolvedRef.current = true;
 
       if (!cloudSyncEnabledRef.current) {
         cloudSyncEnabledRef.current = true;
@@ -155,7 +162,28 @@ export function App() {
         return;
       }
 
-      const merged = mergeSnapshots(local, remote, hadLocalPlayersRef.current);
+      let merged = mergeSnapshots(local, remote, hadLocalPlayersRef.current);
+      if (isInitialSync) {
+        const localHasActiveSession = !!findActiveSession(local.sessions);
+        const mergedHasActiveSession = !!findActiveSession(merged.sessions);
+        if (!mergedHasActiveSession) {
+          merged = {
+            ...merged,
+            players: merged.players.map(player => ({ ...player, active: false })),
+          };
+        } else if (!localHasActiveSession) {
+          const remotePlayersByName = new Map(
+            remote.players.map(player => [player.name.trim().toLowerCase(), player])
+          );
+          merged = {
+            ...merged,
+            players: merged.players.map(player => {
+              const remotePlayer = remotePlayersByName.get(player.name.trim().toLowerCase());
+              return { ...player, active: remotePlayer?.active ?? false };
+            }),
+          };
+        }
+      }
       const localJson = snapshotJson(local);
       const remoteJson = snapshotJson(remote);
       const mergedJson = snapshotJson(merged);
