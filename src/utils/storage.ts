@@ -84,18 +84,13 @@ export function loadSessions(): SessionState[] {
     const data = localStorage.getItem(STORAGE_KEYS.SESSIONS);
     if (!data) return [];
     const sessions: SessionState[] = JSON.parse(data);
-    // Migrate legacy default 0-0 incomplete scores to TBD (undefined)
+    // Normalize legacy/current 0-0 scores to incomplete (0-0 is treated as upcoming)
     return sessions.map(sess => ({
       ...sess,
       rounds: sess.rounds.map(round => ({
         ...round,
         matches: round.matches.map(match => {
-          if (
-            match.score &&
-            !match.score.completed &&
-            match.score.team1Score === 0 &&
-            match.score.team2Score === 0
-          ) {
+          if (match.score?.team1Score === 0 && match.score?.team2Score === 0) {
             return { ...match, score: { completed: false } };
           }
           return match;

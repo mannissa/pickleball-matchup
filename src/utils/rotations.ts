@@ -18,13 +18,45 @@ export function getEffectivePlayPercentage(player: Player, activePlayerCount: nu
   return clampPlayPercentage(player.playPercentage);
 }
 
+export function isMatchSkipped(match: Match): boolean {
+  return match.skipped === true;
+}
+
+function canonicalTeamKey(playerA: string, playerB: string): string {
+  return playerA < playerB ? `${playerA}|${playerB}` : `${playerB}|${playerA}`;
+}
+
+export function getMatchKey(match: Pick<Match, 'team1' | 'team2'>): string {
+  return canonicalMatchKey(match.team1, match.team2);
+}
+
+function canonicalMatchKey(team1: readonly string[], team2: readonly string[]): string {
+  const a = canonicalTeamKey(team1[0], team1[1]);
+  const b = canonicalTeamKey(team2[0], team2[1]);
+  return a < b ? `${a}__${b}` : `${b}__${a}`;
+}
+
+/**
+ * A match counts as completed only when both scores are entered and the
+ * result is not 0-0 (0-0 is treated as an unplayed/upcoming match).
+ * Skipped matches never count as completed.
+ */
+export function isMatchCompleted(match: Match): boolean {
+  if (isMatchSkipped(match)) return false;
+  const t1 = match.score?.team1Score;
+  const t2 = match.score?.team2Score;
+  if (t1 === undefined || t2 === undefined) return false;
+  if (t1 === 0 && t2 === 0) return false;
+  return true;
+}
+
 export function isSessionFinished(sess: SessionState): boolean {
   return (
     sess.completed === true ||
     (sess.rounds.length > 0 &&
       sess.rounds.every(round =>
         round.matches.length > 0 &&
-        round.matches.every(match => match.score?.completed)
+        round.matches.every(match => isMatchCompleted(match) || isMatchSkipped(match))
       ))
   );
 }
@@ -55,22 +87,20 @@ export function computePlayerStats(players: Player[], rounds: Round[]): PlayerSt
     });
 
     r.matches.forEach(m => {
-      const isCompleted = m.score && m.score.completed;
-      const t1Score = m.score?.team1Score || 0;
-      const t2Score = m.score?.team2Score || 0;
+      if (!isMatchCompleted(m)) return;
+      const t1Score = m.score?.team1Score ?? 0;
+      const t2Score = m.score?.team2Score ?? 0;
 
-      const team1Won = isCompleted && t1Score > t2Score;
-      const team2Won = isCompleted && t2Score > t1Score;
+      const team1Won = t1Score > t2Score;
+      const team2Won = t2Score > t1Score;
 
       [m.team1[0], m.team1[1]].forEach(pid => {
         if (statsMap[pid]) {
           statsMap[pid].gamesPlayed += 1;
           statsMap[pid].pointsFor += t1Score;
           statsMap[pid].pointsAgainst += t2Score;
-          if (isCompleted) {
-            if (team1Won) statsMap[pid].wins += 1;
-            else if (team2Won) statsMap[pid].losses += 1;
-          }
+          if (team1Won) statsMap[pid].wins += 1;
+          else if (team2Won) statsMap[pid].losses += 1;
         }
       });
 
@@ -79,10 +109,8 @@ export function computePlayerStats(players: Player[], rounds: Round[]): PlayerSt
           statsMap[pid].gamesPlayed += 1;
           statsMap[pid].pointsFor += t2Score;
           statsMap[pid].pointsAgainst += t1Score;
-          if (isCompleted) {
-            if (team2Won) statsMap[pid].wins += 1;
-            else if (team1Won) statsMap[pid].losses += 1;
-          }
+          if (team2Won) statsMap[pid].wins += 1;
+          else if (team1Won) statsMap[pid].losses += 1;
         }
       });
     });
@@ -118,17 +146,49 @@ export function computePlayerStats(players: Player[], rounds: Round[]): PlayerSt
  *   so lower-percentage players play less often. When the active player count is a
  *   multiple of 4, all percentages are overridden to 100%.
  */
+export interface SocialRoundOptions {
+  /** Deterministic random source for debugging/replay; defaults to Math.random. */
+  rng?: () => number;
+  /** When true, treat skipped matches as normal scheduled history and do not ban them (debug baseline). */
+  ignoreSkippedMatches?: boolean;
+}
+
 export function generateSocialRound(
   activePlayers: Player[],
   numCourts: number,
   existingRounds: Round[],
-  nextRoundNumber: number
+  nextRoundNumber: number,
+  options: SocialRoundOptions = {}
 ): Round {
+  const random = options.rng ?? Math.random;
+  const ignoreSkippedMatches = options.ignoreSkippedMatches === true;
   const neededPlayers = numCourts * 4;
   const pool = [...activePlayers.filter(p => p.active)];
 
+  // Skipped matches are ignored for scheduling history/fairness, but the exact
+  // matchup must never be generated again for this session.
+  const skippedMatchKeys = new Set<string>();
+  if (!ignoreSkippedMatches) {
+    existingRounds.forEach(round => {
+      round.matches.forEach(match => {
+        if (isMatchSkipped(match)) {
+          skippedMatchKeys.add(canonicalMatchKey(match.team1, match.team2));
+        }
+      });
+    });
+  }
+
+  const scheduledRounds = existingRounds
+    .map(round => ({
+      ...round,
+      matches: ignoreSkippedMatches
+        ? round.matches
+        : round.matches.filter(match => !isMatchSkipped(match)),
+    }))
+    .filter(round => round.matches.length > 0);
+
   // Identify who were partners and who sat out in the very last round
-  const lastRound = existingRounds.length > 0 ? existingRounds[existingRounds.length - 1] : null;
+  const lastRound = scheduledRounds.length > 0 ? scheduledRounds[scheduledRounds.length - 1] : null;
   const lastRoundSittingOut = new Set(lastRound ? lastRound.sittingOut : []);
   const lastRoundPartners = new Map<string, string>(); // playerId -> partnerId
   if (lastRound) {
@@ -153,7 +213,7 @@ export function generateSocialRound(
     playsCount[p.id] = 0;
   });
 
-  existingRounds.forEach(r => {
+  scheduledRounds.forEach(r => {
     r.sittingOut.forEach(id => {
       if (sitsCount[id] !== undefined) sitsCount[id]++;
     });
@@ -183,12 +243,12 @@ export function generateSocialRound(
   const forceFullPlay = isPlayPercentageOverridden(activeCount);
   const playRate = (player: Player) =>
     forceFullPlay ? 1 : clampPlayPercentage(player.playPercentage) / 100;
-  const roundsScheduled = existingRounds.filter(r => r.matches.length > 0).length;
+  const roundsScheduled = scheduledRounds.length;
   const roundIndex = roundsScheduled + 1;
   const playDeficit = (player: Player) =>
     playRate(player) * roundIndex - (playsCount[player.id] || 0);
 
-  const randomOrder = new Map(pool.map(player => [player.id, Math.random()]));
+  const randomOrder = new Map(pool.map(player => [player.id, random()]));
   const orderedPool = [...pool].sort((a, b) => {
     // Full-play players who sat out last round should not sit out again when possible.
     const aReturningFull = playRate(a) >= 1 && lastRoundSittingOut.has(a.id) ? 1 : 0;
@@ -206,9 +266,15 @@ export function generateSocialRound(
   const sittingOutIds = orderedPool.slice(playingCount).map(p => p.id);
 
   const matches: Match[] = [];
-  type PartnerPairing = { pairs: Array<[Player, Player]>; repeatCount: number };
-  const pairingCache = new Map<string, PartnerPairing | null>();
-  const findPartnerPairs = (remaining: Player[]): PartnerPairing | null => {
+  type TeamPair = [Player, Player];
+  type PartnerPairing = { pairs: TeamPair[]; repeatCount: number };
+  type AssignedMatch = { team1: TeamPair; team2: TeamPair };
+
+  const buildPartnerPairs = (
+    remaining: Player[],
+    bannedTeamKeys: Set<string>,
+    pairingCache: Map<string, PartnerPairing | null>
+  ): PartnerPairing | null => {
     if (remaining.length === 0) return { pairs: [], repeatCount: 0 };
     const key = JSON.stringify(remaining.map(player => player.id).sort());
     if (pairingCache.has(key)) return pairingCache.get(key)!;
@@ -217,7 +283,9 @@ export function generateSocialRound(
       player,
       partners: remaining
         .filter(candidate =>
-          candidate.id !== player.id && lastRoundPartners.get(player.id) !== candidate.id
+          candidate.id !== player.id &&
+          lastRoundPartners.get(player.id) !== candidate.id &&
+          !bannedTeamKeys.has(canonicalTeamKey(player.id, candidate.id))
         )
         .sort((a, b) => {
           const countDiff =
@@ -236,8 +304,10 @@ export function generateSocialRound(
     for (const partner of partners) {
       const partnerRepeatCount = partnerCount[player.id]?.[partner.id] || 0;
       if (bestPairing && partnerRepeatCount >= bestPairing.repeatCount) continue;
-      const nextPairing = findPartnerPairs(
-        remaining.filter(candidate => candidate.id !== player.id && candidate.id !== partner.id)
+      const nextPairing = buildPartnerPairs(
+        remaining.filter(candidate => candidate.id !== player.id && candidate.id !== partner.id),
+        bannedTeamKeys,
+        pairingCache
       );
       if (!nextPairing) continue;
 
@@ -255,38 +325,146 @@ export function generateSocialRound(
     return bestPairing;
   };
 
-  const bestPairing = findPartnerPairs(selectedPlayers);
+  const findPartnerPairs = (
+    remaining: Player[],
+    bannedTeamKeys: Set<string> = new Set()
+  ): PartnerPairing | null => {
+    if (remaining.length === 4) {
+      const [a, b, c, d] = remaining;
+      const candidatePairings: Array<{ pairs: TeamPair[]; tie: number }> = [
+        { pairs: [[a, b], [c, d]], tie: random() },
+        { pairs: [[a, c], [b, d]], tie: random() },
+        { pairs: [[a, d], [b, c]], tie: random() },
+      ];
+      const pickBest = (respectLastRound: boolean): PartnerPairing | null => {
+        let best: PartnerPairing | null = null;
+        let bestTie = Infinity;
+        for (const candidate of candidatePairings) {
+          const pairs = candidate.pairs;
+          if (
+            pairs.some(([x, y]) =>
+              bannedTeamKeys.has(canonicalTeamKey(x.id, y.id)) ||
+              (respectLastRound && lastRoundPartners.get(x.id) === y.id)
+            )
+          ) {
+            continue;
+          }
+          if (
+            skippedMatchKeys.has(
+              canonicalMatchKey(
+                [pairs[0][0].id, pairs[0][1].id],
+                [pairs[1][0].id, pairs[1][1].id]
+              )
+            )
+          ) {
+            continue;
+          }
+          const repeatCount = pairs.reduce(
+            (sum, [x, y]) => sum + (partnerCount[x.id]?.[y.id] || 0),
+            0
+          );
+          if (
+            !best ||
+            repeatCount < best.repeatCount ||
+            (repeatCount === best.repeatCount && candidate.tie < bestTie)
+          ) {
+            best = { pairs, repeatCount };
+            bestTie = candidate.tie;
+          }
+        }
+        return best;
+      };
+      return pickBest(true) ?? pickBest(false);
+    }
+    return buildPartnerPairs(remaining, bannedTeamKeys, new Map());
+  };
+
+  const opponentScore = (team1: TeamPair, team2: TeamPair) =>
+    (opponentCount[team1[0].id]?.[team2[0].id] || 0) +
+    (opponentCount[team1[0].id]?.[team2[1].id] || 0) +
+    (opponentCount[team1[1].id]?.[team2[0].id] || 0) +
+    (opponentCount[team1[1].id]?.[team2[1].id] || 0);
+
+  const failedAssignmentKeys = new Set<string>();
+  const assignOpponents = (pairs: TeamPair[]): AssignedMatch[] | null => {
+    if (pairs.length === 0) return [];
+    const assignmentKey = pairs
+      .map(([a, b]) => canonicalTeamKey(a.id, b.id))
+      .sort()
+      .join('+');
+    if (failedAssignmentKeys.has(assignmentKey)) return null;
+
+    const first = pairs[0];
+    const candidates = pairs
+      .slice(1)
+      .map((pair, index) => ({
+        pair,
+        index: index + 1,
+        score: opponentScore(first, pair),
+      }))
+      .sort(
+        (a, b) =>
+          a.score - b.score ||
+          randomOrder.get(a.pair[0].id)! - randomOrder.get(b.pair[0].id)!
+      );
+
+    for (const candidate of candidates) {
+      if (
+        skippedMatchKeys.has(
+          canonicalMatchKey(
+            [first[0].id, first[1].id],
+            [candidate.pair[0].id, candidate.pair[1].id]
+          )
+        )
+      ) {
+        continue;
+      }
+      const rest = pairs.slice(1).filter((_, idx) => idx !== candidate.index - 1);
+      const restMatches = assignOpponents(rest);
+      if (restMatches) {
+        return [{ team1: first, team2: candidate.pair }, ...restMatches];
+      }
+    }
+
+    failedAssignmentKeys.add(assignmentKey);
+    return null;
+  };
+
+  let bestPairing = findPartnerPairs(selectedPlayers);
   if (!bestPairing && selectedPlayers.length > 0) {
     throw new Error('Unable to generate a round without back-to-back partners.');
   }
 
-  const availablePairs = bestPairing?.pairs ?? [];
-  for (let courtIdx = 1; availablePairs.length >= 2 && courtIdx <= numCourts; courtIdx++) {
-    const [team1] = availablePairs.splice(0, 1);
-    let bestOpponentIndex = 0;
-    let bestOpponentScore = Number.POSITIVE_INFINITY;
-
-    availablePairs.forEach(([a, b], index) => {
-      const score =
-        (opponentCount[team1[0].id]?.[a.id] || 0) +
-        (opponentCount[team1[0].id]?.[b.id] || 0) +
-        (opponentCount[team1[1].id]?.[a.id] || 0) +
-        (opponentCount[team1[1].id]?.[b.id] || 0);
-      if (score < bestOpponentScore) {
-        bestOpponentScore = score;
-        bestOpponentIndex = index;
-      }
+  let assignedMatches = bestPairing ? assignOpponents(bestPairing.pairs) : [];
+  if (!assignedMatches && selectedPlayers.length >= 8) {
+    // Fallback: ban the original teams from skipped matchups so the exact
+    // matchup cannot be recreated, then search for another partner pairing.
+    const bannedTeamKeys = new Set<string>();
+    existingRounds.forEach(round => {
+      round.matches.forEach(match => {
+        if (ignoreSkippedMatches || !isMatchSkipped(match)) return;
+        const participants = [...match.team1, ...match.team2];
+        if (!participants.every(id => selectedPlayers.some(p => p.id === id))) return;
+        bannedTeamKeys.add(canonicalTeamKey(match.team1[0], match.team1[1]));
+        bannedTeamKeys.add(canonicalTeamKey(match.team2[0], match.team2[1]));
+      });
     });
-    const [team2] = availablePairs.splice(bestOpponentIndex, 1);
+    bestPairing = findPartnerPairs(selectedPlayers, bannedTeamKeys);
+    assignedMatches = bestPairing ? assignOpponents(bestPairing.pairs) : null;
+  }
+  if (!assignedMatches) {
+    throw new Error('Unable to generate a round without repeating a skipped matchup.');
+  }
 
+  assignedMatches.forEach(({ team1, team2 }, index) => {
     matches.push({
-      id: `m_${nextRoundNumber}_c${courtIdx}_${Date.now()}`,
-      courtNumber: courtIdx,
+      id: `m_${nextRoundNumber}_c${index + 1}_${Date.now()}`,
+      courtNumber: index + 1,
       team1: [team1[0].id, team1[1].id],
       team2: [team2[0].id, team2[1].id],
       score: { completed: false },
     });
-  }
+  });
 
   return {
     id: `round_${nextRoundNumber}_${Date.now()}`,

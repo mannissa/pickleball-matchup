@@ -18,6 +18,7 @@ export interface Match {
   team1: [string, string]; // [player1Id, player2Id]
   team2: [string, string]; // [player3Id, player4Id]
   score?: MatchScore;
+  skipped?: boolean; // true when the match was skipped/cancelled and should not count
 }
 
 export interface Round {

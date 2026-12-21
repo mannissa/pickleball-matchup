@@ -1,4 +1,5 @@
 import type { AppSettings, Player, SessionState } from '../types';
+import { isMatchCompleted } from './rotations';
 
 export interface AppSnapshot {
   players: Player[];
@@ -181,7 +182,7 @@ function sessionProgress(sess: SessionState) {
   sess.rounds.forEach(round => {
     round.matches.forEach(match => {
       matches += 1;
-      if (match.score?.completed) completed += 1;
+      if (isMatchCompleted(match)) completed += 1;
       if (match.score?.team1Score !== undefined) entered += 1;
       if (match.score?.team2Score !== undefined) entered += 1;
     });
