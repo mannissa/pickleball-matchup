@@ -1,8 +1,7 @@
-import type { Player, HistoricalPlayerRecord, AppSettings, SessionState } from '../types';
+import type { Player, AppSettings, SessionState } from '../types';
 
 const STORAGE_KEYS = {
   PLAYERS: 'pb_players_v1',
-  HISTORY: 'pb_history_v1',
   SETTINGS: 'pb_settings_v1',
   SESSIONS: 'pb_sessions_v1',
   DELETED_SESSIONS: 'pb_deleted_sessions_v1',
@@ -58,24 +57,6 @@ export function saveSettings(settings: AppSettings): void {
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
   } catch (e) {
     console.error('Failed to save settings', e);
-  }
-}
-
-export function loadHistoricalRecords(): Record<string, HistoricalPlayerRecord> {
-  try {
-    const data = localStorage.getItem(STORAGE_KEYS.HISTORY);
-    if (!data) return {};
-    return JSON.parse(data);
-  } catch {
-    return {};
-  }
-}
-
-export function saveHistoricalRecords(records: Record<string, HistoricalPlayerRecord>): void {
-  try {
-    localStorage.setItem(STORAGE_KEYS.HISTORY, JSON.stringify(records));
-  } catch (e) {
-    console.error('Failed to save historical records', e);
   }
 }
 

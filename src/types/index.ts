@@ -27,8 +27,6 @@ export interface Round {
   matches: Match[];
   sittingOut: string[]; // player IDs
   timestamp: number;
-  mode?: 'social' | 'tournament';
-  stageName?: string;
 }
 
 export interface PlayerStats {
@@ -45,18 +43,6 @@ export interface PlayerStats {
   sitsCount: number;
 }
 
-export interface HistoricalPlayerRecord {
-  id: string;
-  name: string;
-  totalGames: number;
-  totalWins: number;
-  totalLosses: number;
-  totalPointsFor: number;
-  totalPointsAgainst: number;
-  sessionsPlayed: number;
-  lastPlayed: number;
-}
-
 export interface SessionState {
   id: string;
   createdAt: number;
@@ -71,8 +57,4 @@ export interface AppSettings {
   sunlightMode: boolean; // Ultra high-contrast outdoor mode
   soundEnabled: boolean;
   defaultCourts: number;
-}
-
-export interface TournamentSettings {
-  bracketFormat: 'balanced_pairs' | 'standard';
 }

@@ -20,7 +20,7 @@ Mobile-first single-page app for organizing pickleball doubles sessions with fai
   - `isMatchCompleted`, `isMatchSkipped`: a match is completed only when both scores are entered and not `0-0`; skipped matches never count as completed.
   - `computePlayerStats`: wins/losses/points/games played stats per player, counted only from completed matches (skipped, upcoming, and `0-0` matches are excluded).
   - `isSessionFinished`: true when session is marked complete or every scheduled match has a final score or is skipped.
-- `src/utils/storage.ts` — localStorage keys `pb_players_v1`, `pb_settings_v1`, `pb_sessions_v1`, `pb_deleted_sessions_v1`, `pb_deleted_player_names_v1`, `pb_history_v1`. `loadSessions` migrates legacy `0-0` incomplete scores to TBD. `playSound` uses Web Audio API.
+- `src/utils/storage.ts` — localStorage keys `pb_players_v1`, `pb_settings_v1`, `pb_sessions_v1`, `pb_deleted_sessions_v1`, `pb_deleted_player_names_v1`. `loadSessions` migrates legacy `0-0` incomplete scores to TBD. `playSound` uses Web Audio API.
 - `src/utils/index.ts` — barrel re-exports (mostly unused; imports go direct).
 
 ## Tabs / Behavior
