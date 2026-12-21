@@ -30,16 +30,26 @@ function findActiveSession(sessions: SessionState[]): SessionState | null {
   return sessions.find(sess => !isSessionFinished(sess)) ?? null;
 }
 
-const REMOVED_PLAYER_NAMES = ['alex m.', 'taylor s.'];
+const LEGACY_REMOVED_PLAYER_NAMES = new Set(['alex m.', 'taylor s.']);
+
+function withoutLegacyRemovedPlayers(players: Player[]): Player[] {
+  return players.filter(
+    player => !LEGACY_REMOVED_PLAYER_NAMES.has(player.name.trim().toLowerCase())
+  );
+}
+
+function withoutLegacyDeletedPlayerNames(names: string[]): string[] {
+  return names.filter(name => !LEGACY_REMOVED_PLAYER_NAMES.has(name.trim().toLowerCase()));
+}
 
 export function App() {
   const [initialSnapshot] = useState<AppSnapshot>(() => {
     const snapshot: AppSnapshot = {
-      players: loadPlayers(),
+      players: withoutLegacyRemovedPlayers(loadPlayers()),
       settings: loadSettings(),
       sessions: loadSessions(),
       deletedSessionIds: loadDeletedSessionIds(),
-      deletedPlayerNames: [...new Set([...loadDeletedPlayerNames(), ...REMOVED_PLAYER_NAMES])],
+      deletedPlayerNames: withoutLegacyDeletedPlayerNames(loadDeletedPlayerNames()),
     };
     return mergeSnapshots(snapshot, snapshot, true);
   });
