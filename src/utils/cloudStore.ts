@@ -170,11 +170,36 @@ function remapSessionPlayers(
   };
 }
 
+function normalizeKnownPlayerIds(snapshot: AppSnapshot): AppSnapshot {
+  const canonicalIds = new Map([
+    ['mannissa', 'p1'],
+    ['jason', 'p2'],
+  ]);
+  const playerIds = new Map<string, string>();
+  snapshot.players.forEach(player => {
+    const canonicalId = canonicalIds.get(normalizePlayerName(player.name));
+    if (canonicalId && player.id !== canonicalId) playerIds.set(player.id, canonicalId);
+  });
+  if (playerIds.size === 0) return snapshot;
+
+  return {
+    ...snapshot,
+    players: snapshot.players.map(player => {
+      const id = playerIds.get(player.id);
+      return id ? { ...player, id } : player;
+    }),
+    sessions: snapshot.sessions.map(session => remapSessionPlayers(session, playerIds)),
+  };
+}
+
 export function mergeSnapshots(
   local: AppSnapshot,
   remote: AppSnapshot,
   useLocalPlayers: boolean
 ): AppSnapshot {
+  local = normalizeKnownPlayerIds(local);
+  remote = normalizeKnownPlayerIds(remote);
+
   const deletedSessionIds = [...new Set([
     ...remote.deletedSessionIds,
     ...local.deletedSessionIds,
