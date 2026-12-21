@@ -151,6 +151,10 @@ export interface SocialRoundOptions {
   rng?: () => number;
   /** When true, treat skipped matches as normal scheduled history and do not ban them (debug baseline). */
   ignoreSkippedMatches?: boolean;
+  /** Round from which the current play-percentage targets apply. */
+  percentageBaselineRound?: number;
+  /** Round from which matchup and skip-ban history should be considered. */
+  matchupHistoryStartRound?: number;
 }
 
 export function generateSocialRound(
@@ -164,12 +168,16 @@ export function generateSocialRound(
   const ignoreSkippedMatches = options.ignoreSkippedMatches === true;
   const neededPlayers = numCourts * 4;
   const pool = [...activePlayers.filter(p => p.active)];
+  const matchupHistoryStartRound = options.matchupHistoryStartRound;
+  const matchupHistoryRounds = matchupHistoryStartRound === undefined
+    ? existingRounds
+    : existingRounds.filter(round => round.roundNumber >= matchupHistoryStartRound);
 
-  // Skipped matches are ignored for scheduling history/fairness, but the exact
-  // matchup must never be generated again for this session.
+  // Skipped matches are excluded from fairness history but banned within the
+  // current scheduling window.
   const skippedMatchKeys = new Set<string>();
   if (!ignoreSkippedMatches) {
-    existingRounds.forEach(round => {
+    matchupHistoryRounds.forEach(round => {
       round.matches.forEach(match => {
         if (isMatchSkipped(match)) {
           skippedMatchKeys.add(canonicalMatchKey(match.team1, match.team2));
@@ -178,7 +186,7 @@ export function generateSocialRound(
     });
   }
 
-  const scheduledRounds = existingRounds
+  const scheduledRounds = matchupHistoryRounds
     .map(round => ({
       ...round,
       matches: ignoreSkippedMatches
@@ -186,6 +194,10 @@ export function generateSocialRound(
         : round.matches.filter(match => !isMatchSkipped(match)),
     }))
     .filter(round => round.matches.length > 0);
+  const percentageBaselineRound = options.percentageBaselineRound;
+  const percentageRounds = percentageBaselineRound === undefined
+    ? scheduledRounds
+    : scheduledRounds.filter(round => round.roundNumber >= percentageBaselineRound);
 
   // Identify who were partners and who sat out in the very last round
   const lastRound = scheduledRounds.length > 0 ? scheduledRounds[scheduledRounds.length - 1] : null;
@@ -221,10 +233,6 @@ export function generateSocialRound(
       const [p1, p2] = m.team1;
       const [p3, p4] = m.team2;
 
-      [p1, p2, p3, p4].forEach(id => {
-        if (playsCount[id] !== undefined) playsCount[id]++;
-      });
-
       if (partnerCount[p1]) partnerCount[p1][p2] = (partnerCount[p1][p2] || 0) + 1;
       if (partnerCount[p2]) partnerCount[p2][p1] = (partnerCount[p2][p1] || 0) + 1;
       if (partnerCount[p3]) partnerCount[p3][p4] = (partnerCount[p3][p4] || 0) + 1;
@@ -239,11 +247,19 @@ export function generateSocialRound(
     });
   });
 
+  percentageRounds.forEach(round => {
+    round.matches.forEach(match => {
+      [...match.team1, ...match.team2].forEach(id => {
+        if (playsCount[id] !== undefined) playsCount[id]++;
+      });
+    });
+  });
+
   const activeCount = pool.length;
   const forceFullPlay = isPlayPercentageOverridden(activeCount);
   const playRate = (player: Player) =>
     forceFullPlay ? 1 : clampPlayPercentage(player.playPercentage) / 100;
-  const roundsScheduled = scheduledRounds.length;
+  const roundsScheduled = percentageRounds.length;
   const roundIndex = roundsScheduled + 1;
   const playDeficit = (player: Player) =>
     playRate(player) * roundIndex - (playsCount[player.id] || 0);
@@ -437,10 +453,10 @@ export function generateSocialRound(
 
   let assignedMatches = bestPairing ? assignOpponents(bestPairing.pairs) : [];
   if (!assignedMatches && selectedPlayers.length >= 8) {
-    // Fallback: ban the original teams from skipped matchups so the exact
-    // matchup cannot be recreated, then search for another partner pairing.
+    // Fallback: ban the original teams from skipped matchups in this
+    // regeneration window, then search for another partner pairing.
     const bannedTeamKeys = new Set<string>();
-    existingRounds.forEach(round => {
+    matchupHistoryRounds.forEach(round => {
       round.matches.forEach(match => {
         if (ignoreSkippedMatches || !isMatchSkipped(match)) return;
         const participants = [...match.team1, ...match.team2];

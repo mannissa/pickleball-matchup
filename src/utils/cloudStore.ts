@@ -164,6 +164,15 @@ function remapSessionPlayers(
   const mapId = (id: string) => playerIds.get(id) ?? id;
   return {
     ...session,
+    lastGeneratedConfig: session.lastGeneratedConfig
+      ? {
+          ...session.lastGeneratedConfig,
+          players: session.lastGeneratedConfig.players.map(player => ({
+            ...player,
+            id: mapId(player.id),
+          })),
+        }
+      : undefined,
     rounds: session.rounds.map(round => ({
       ...round,
       sittingOut: round.sittingOut.map(mapId),

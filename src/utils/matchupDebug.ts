@@ -82,6 +82,12 @@ export function buildSessionMatchupDebug(
 
   lines.push(`=== ${label}: ${session.name} ===`);
   lines.push(`Session ID: ${session.id} | Courts: ${session.numCourts} | Play to: ${session.targetScore ?? 11}`);
+  if (session.playPercentageStartRound !== undefined) {
+    lines.push(`Current play-percentage target starts at Round ${session.playPercentageStartRound}`);
+  }
+  if (session.matchupHistoryStartRound !== undefined) {
+    lines.push(`Current matchup-history window starts at Round ${session.matchupHistoryStartRound}`);
+  }
   lines.push(
     `Active players (${activeCount}): ${
       activePlayers.length > 0
@@ -95,6 +101,18 @@ export function buildSessionMatchupDebug(
         : 'none'
     }`
   );
+  const regenerationHistory = session.regenerationHistory ?? [];
+  lines.push('', 'MATCH REGENERATION HISTORY:');
+  if (regenerationHistory.length === 0) {
+    lines.push('  No regenerations recorded');
+  } else {
+    regenerationHistory.forEach(regeneration => {
+        lines.push(
+          `  ${new Date(regeneration.timestamp).toISOString()} | replaced ${regeneration.replacedMatches} upcoming games with ${regeneration.generatedMatches} new games`
+        );
+        regeneration.changes.forEach(change => lines.push(`    - ${change}`));
+    });
+  }
   if (override) {
     lines.push('Play percentage override: ACTIVE (active player count is a multiple of 4, all effective rates are 100%)');
   }
@@ -105,9 +123,13 @@ export function buildSessionMatchupDebug(
       .filter(match => isMatchSkipped(match))
       .map(match => ({ round, match }))
   );
-  const skippedMatchKeys = new Set(skippedEntries.map(({ match }) => getMatchKey(match)));
+  const activeSkippedBans = skippedEntries.filter(({ round }) =>
+    session.matchupHistoryStartRound === undefined ||
+    round.roundNumber >= session.matchupHistoryStartRound
+  );
+  const skippedMatchKeys = new Set(activeSkippedBans.map(({ match }) => getMatchKey(match)));
   const skippedMatchDetails = new Map(
-    skippedEntries.map(({ round, match }) => [
+    activeSkippedBans.map(({ round, match }) => [
       getMatchKey(match),
       `Round ${round.roundNumber} Court ${match.courtNumber} (${formatTeams(match, nameOf)})`,
     ])
@@ -157,10 +179,14 @@ export function buildSessionMatchupDebug(
   if (skippedEntries.length === 0) {
     lines.push('  Skipped matches: none');
   } else {
-    lines.push(`  Skipped matches (${skippedEntries.length}) — excluded from stats/games played and scheduling history; exact matchup banned for this session:`);
+    lines.push(`  Skipped matches (${skippedEntries.length}) — excluded from stats/games played and scheduling history:`);
     skippedEntries.forEach(({ round, match }) => {
       lines.push(
-        `    - Round ${round.roundNumber} Court ${match.courtNumber}: ${formatTeams(match, nameOf)} | reason=user skipped`
+        `    - Round ${round.roundNumber} Court ${match.courtNumber}: ${formatTeams(match, nameOf)} | matchup ban=${
+          activeSkippedBans.some(entry => entry.round.id === round.id && entry.match.id === match.id)
+            ? 'active'
+            : 'ignored before current regeneration'
+        }`
       );
     });
   }
@@ -263,20 +289,30 @@ export function buildSessionMatchupDebug(
 
   // Scheduling state as seen by the next generateSocialRound call.
   const scheduledRounds = sortedRounds
+    .filter(round =>
+      session.matchupHistoryStartRound === undefined ||
+      round.roundNumber >= session.matchupHistoryStartRound
+    )
     .map(round => ({
       ...round,
       matches: round.matches.filter(match => !isMatchSkipped(match)),
     }))
     .filter(round => round.matches.length > 0);
+  const percentageBaselineRound = session.playPercentageStartRound;
+  const percentageRounds = percentageBaselineRound === undefined
+    ? scheduledRounds
+    : scheduledRounds.filter(round => round.roundNumber >= percentageBaselineRound);
 
   const partnerCount: Record<string, Record<string, number>> = {};
   const opponentCount: Record<string, Record<string, number>> = {};
   const playsCount: Record<string, number> = {};
+  const percentagePlaysCount: Record<string, number> = {};
   const sitsCount: Record<string, number> = {};
   activePlayers.forEach(player => {
     partnerCount[player.id] = {};
     opponentCount[player.id] = {};
     playsCount[player.id] = 0;
+    percentagePlaysCount[player.id] = 0;
     sitsCount[player.id] = 0;
   });
 
@@ -303,6 +339,14 @@ export function buildSessionMatchupDebug(
     });
   });
 
+  percentageRounds.forEach(round => {
+    round.matches.forEach(match => {
+      [...match.team1, ...match.team2].forEach(id => {
+        if (percentagePlaysCount[id] !== undefined) percentagePlaysCount[id]++;
+      });
+    });
+  });
+
   const lastScheduledRound = scheduledRounds.length > 0 ? scheduledRounds[scheduledRounds.length - 1] : null;
   const lastRoundPartners: string[] = [];
   if (lastScheduledRound) {
@@ -322,7 +366,7 @@ export function buildSessionMatchupDebug(
 
   lines.push('', 'SCHEDULING STATE SEEN BY GENERATOR (skipped matches excluded):');
   lines.push(
-    `  Counted rounds: ${scheduledRounds.length}${
+    `  Counted rounds: ${scheduledRounds.length} | play-percentage window rounds: ${percentageRounds.length}${
       lastScheduledRound ? ` | Last counted round: Round ${lastScheduledRound.roundNumber}` : ''
     }`
   );
@@ -339,7 +383,7 @@ export function buildSessionMatchupDebug(
   activePlayers.forEach(player => {
     const effective = getEffectivePlayPercentage(player, activeCount);
     const rate = override ? 1 : clampPlayPercentage(player.playPercentage) / 100;
-    const deficit = rate * (scheduledRounds.length + 1) - (playsCount[player.id] || 0);
+    const deficit = rate * (percentageRounds.length + 1) - (percentagePlaysCount[player.id] || 0);
     const partners = Object.entries(partnerCount[player.id] || {})
       .filter(([, count]) => count > 0)
       .map(([id, count]) => `${nameOf(id)} x${count}`)
@@ -349,7 +393,9 @@ export function buildSessionMatchupDebug(
       .map(([id, count]) => `${nameOf(id)} x${count}`)
       .join(', ');
     lines.push(
-      `  - ${player.name}: effective ${effective}% | plays=${playsCount[player.id] || 0} | sits=${
+      `  - ${player.name}: effective ${effective}% | total plays=${playsCount[player.id] || 0} | target-window plays=${
+        percentagePlaysCount[player.id] || 0
+      } | sits=${
         sitsCount[player.id] || 0
       } | next-round play deficit=${deficit.toFixed(2)} | partners=[${partners || 'none'}] | opponents=[${
         opponents || 'none'
@@ -359,7 +405,7 @@ export function buildSessionMatchupDebug(
 
   lines.push(
     '',
-    'FUTURE MATCHUP ADJUSTMENTS (next 3 rounds simulated from current state with identical seeded randomness; baseline = skipped matches NOT skipped and no skipped-matchup bans, adjusted = actual skip rules):'
+    'FUTURE MATCHUP ADJUSTMENTS (next 3 rounds simulated from current state with identical seeded randomness; baseline ignores skipped matches, adjusted applies skips and bans within the current regeneration window):'
   );
   if (skippedEntries.length === 0) {
     lines.push('  No skipped matches in this session, so skip rules do not adjust future matchups.');
@@ -367,7 +413,9 @@ export function buildSessionMatchupDebug(
     lines.push('  Cannot simulate future rounds: fewer than 4 active players.');
   } else {
     lines.push(
-      `  Skipped matchup bans in effect: ${skippedEntries
+      `  Skipped matchup bans in effect: ${activeSkippedBans.length === 0
+        ? 'none (no skipped matchup bans in the current regeneration window)'
+        : activeSkippedBans
         .map(({ round, match }) => `Round ${round.roundNumber} Court ${match.courtNumber}: ${formatTeams(match, nameOf)}`)
         .join('; ')}`
     );
@@ -384,6 +432,8 @@ export function buildSessionMatchupDebug(
         baselineRound = generateSocialRound(players, session.numCourts, baselineRounds, roundNumber, {
           rng: createSeededRng(seed),
           ignoreSkippedMatches: true,
+          percentageBaselineRound: session.playPercentageStartRound,
+          matchupHistoryStartRound: session.matchupHistoryStartRound,
         });
       } catch (error) {
         lines.push(
@@ -396,6 +446,8 @@ export function buildSessionMatchupDebug(
       try {
         adjustedRound = generateSocialRound(players, session.numCourts, adjustedRounds, roundNumber, {
           rng: createSeededRng(seed),
+          percentageBaselineRound: session.playPercentageStartRound,
+          matchupHistoryStartRound: session.matchupHistoryStartRound,
         });
       } catch (error) {
         lines.push(
@@ -450,7 +502,7 @@ export function buildSessionMatchupDebug(
         const matchReasons: string[] = [];
         if (baselineMatch && skippedMatchKeys.has(getMatchKey(baselineMatch))) {
           matchReasons.push(
-            `baseline would repeat skipped matchup ${skippedMatchDetails.get(getMatchKey(baselineMatch)) ?? formatTeams(baselineMatch, nameOf)}, which is banned for this session`
+            `baseline would repeat skipped matchup ${skippedMatchDetails.get(getMatchKey(baselineMatch)) ?? formatTeams(baselineMatch, nameOf)}, which is banned in the current regeneration window`
           );
         }
         if (!baselineMatch || !adjustedMatch) {

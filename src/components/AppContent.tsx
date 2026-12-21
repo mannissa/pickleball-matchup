@@ -1,6 +1,14 @@
 import { useState, useEffect } from 'react';
-import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X, RefreshCw, SkipForward, Undo2 } from 'lucide-react';
-import type { Player, Match, Round, SessionState, AppSettings, PlayerStats } from '../types';
+import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X, RefreshCw, SkipForward, Undo2, ChevronDown } from 'lucide-react';
+import type {
+  Player,
+  Match,
+  Round,
+  SessionState,
+  AppSettings,
+  PlayerStats,
+  ScheduleRegeneration,
+} from '../types';
 import {
   clampPlayPercentage,
   computePlayerStats,
@@ -35,7 +43,7 @@ function normalizePlayerName(name: string): string {
 }
 
 const PLACING_RULE_DESCRIPTION =
-  'Placing is based on win percentage (wins / games played). If win percentage is tied, the higher average point differential ((points for - points against) / games played) ranks higher.';
+  'Placing is based on win percentage (wins / games played). If tied, the higher average point differential ((points for - points against) / games played) ranks higher.';
 
 function averagePointDiff(stats: PlayerStats): number {
   return stats.gamesPlayed > 0 ? stats.pointDiff / stats.gamesPlayed : 0;
@@ -59,6 +67,154 @@ function comparePlayerStats(a: PlayerStats, b: PlayerStats): number {
   const bWinRate = b.gamesPlayed > 0 ? b.wins / b.gamesPlayed : 0;
   if (aWinRate !== bWinRate) return bWinRate - aWinRate;
   return averagePointDiff(b) - averagePointDiff(a);
+}
+
+function generateTestScore(targetScore: number): NonNullable<Match['score']> {
+  const scoreToWin = Math.max(1, targetScore);
+  const maxLosingScore = Math.max(0, scoreToWin - 2);
+  const losingScore = Math.floor(Math.random() * (maxLosingScore + 1));
+  const team1Wins = Math.random() < 0.5;
+
+  return {
+    team1Score: team1Wins ? scoreToWin : losingScore,
+    team2Score: team1Wins ? losingScore : scoreToWin,
+    completed: true,
+  };
+}
+
+function buildScheduleConfiguration(
+  players: Player[],
+  numCourts: number
+): NonNullable<SessionState['lastGeneratedConfig']> {
+  const activePlayers = players
+    .filter(player => player.active)
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+
+  return {
+    numCourts,
+    players: activePlayers.map(player => ({
+      id: player.id,
+      name: player.name,
+      playPercentage: getEffectivePlayPercentage(player, activePlayers.length),
+    })),
+  };
+}
+
+function describeScheduleChanges(
+  previous: SessionState['lastGeneratedConfig'],
+  current: NonNullable<SessionState['lastGeneratedConfig']>
+): string[] {
+  if (!previous) {
+    const activePlayers = current.players
+      .map(player => `${player.name} (${player.playPercentage}%)`)
+      .join(', ');
+    return [
+      `Current active players and play percentages: ${activePlayers || 'none'}.`,
+      `Courts: ${current.numCourts}.`,
+    ];
+  }
+
+  const previousPlayers = new Map(previous.players.map(player => [player.id, player]));
+  const currentPlayers = new Map(current.players.map(player => [player.id, player]));
+  const changes: string[] = [];
+  const addedPlayers = current.players.filter(player => !previousPlayers.has(player.id));
+  const removedPlayers = previous.players.filter(player => !currentPlayers.has(player.id));
+  const changedPercentages = current.players.filter(player => {
+    const oldPlayer = previousPlayers.get(player.id);
+    return oldPlayer && oldPlayer.playPercentage !== player.playPercentage;
+  });
+  const renamedPlayers = current.players.filter(player => {
+    const oldPlayer = previousPlayers.get(player.id);
+    return oldPlayer && oldPlayer.name !== player.name;
+  });
+
+  if (addedPlayers.length > 0) {
+    changes.push(`Players added: ${addedPlayers.map(player => player.name).join(', ')}.`);
+  }
+  if (removedPlayers.length > 0) {
+    changes.push(`Players removed: ${removedPlayers.map(player => player.name).join(', ')}.`);
+  }
+  if (changedPercentages.length > 0) {
+    changes.push(
+      `Play % changed: ${changedPercentages
+        .map(player => `${player.name} ${previousPlayers.get(player.id)?.playPercentage}% → ${player.playPercentage}%`)
+        .join(', ')}.`
+    );
+  }
+  if (renamedPlayers.length > 0) {
+    changes.push(
+      `Player names changed: ${renamedPlayers
+        .map(player => `${previousPlayers.get(player.id)?.name} → ${player.name}`)
+        .join(', ')}.`
+    );
+  }
+  if (previous.numCourts !== current.numCourts) {
+    changes.push(`Courts changed: ${previous.numCourts} → ${current.numCourts}.`);
+  }
+
+  return changes.length > 0
+    ? changes
+    : ['No changes to active players, play percentages, or courts; upcoming matchups were refreshed.'];
+}
+
+function scheduleConfigurationsMatch(
+  first: SessionState['lastGeneratedConfig'],
+  second: NonNullable<SessionState['lastGeneratedConfig']>
+): boolean {
+  if (!first || first.numCourts !== second.numCourts || first.players.length !== second.players.length) {
+    return false;
+  }
+  return second.players.every((player, index) => {
+    const previous = first.players[index];
+    return previous?.id === player.id &&
+      previous.name === player.name &&
+      previous.playPercentage === player.playPercentage;
+  });
+}
+
+function orderRounds(rounds: Round[]): Round[] {
+  return [...rounds].sort((a, b) => a.roundNumber - b.roundNumber);
+}
+
+function getRegenerationPlan(rounds: Round[]) {
+  let lastCompletedPosition = -1;
+  let position = 0;
+  const orderedRounds = orderRounds(rounds);
+  orderedRounds.forEach(round => {
+    round.matches.forEach(match => {
+      if (isMatchCompleted(match)) lastCompletedPosition = position;
+      position++;
+    });
+  });
+
+  let replacedMatches = 0;
+  position = 0;
+  const retainedRounds = orderedRounds
+    .map(round => ({
+      ...round,
+      matches: round.matches.filter(match => {
+        const currentPosition = position++;
+        if (
+          isMatchCompleted(match) ||
+          isMatchSkipped(match) ||
+          (lastCompletedPosition >= 0 && currentPosition < lastCompletedPosition)
+        ) {
+          return true;
+        }
+        replacedMatches++;
+        return false;
+      }),
+    }))
+    .filter(round => round.matches.length > 0);
+
+  return {
+    rounds: retainedRounds,
+    replacedMatches,
+    firstRoundNumber: retainedRounds.reduce(
+      (max, round) => Math.max(max, round.roundNumber),
+      0
+    ) + 1,
+  };
 }
 
 function ScoreInput({
@@ -168,6 +324,8 @@ export function AppContent({
     activeSession ? 'session' : 'players'
   );
   const [upcomingVisibleCount, setUpcomingVisibleCount] = useState(5);
+  const [loggedMatchesExpanded, setLoggedMatchesExpanded] = useState(true);
+  const [upcomingMatchesExpanded, setUpcomingMatchesExpanded] = useState(true);
   const [lastActiveSessionId, setLastActiveSessionId] = useState<string | null>(
     activeSession?.id ?? null
   );
@@ -345,23 +503,22 @@ export function AppContent({
     if (!activeSession) return;
     if (players.filter(p => p.active).length < 4) return;
 
-    // Keep logged/completed matches and skipped matches (so skipped matchups
-    // stay blocked for this session); drop all unscored upcoming matches.
-    const completedRounds = activeSession.rounds
-      .map(round => ({
-        ...round,
-        matches: round.matches.filter(
-          match => isMatchCompleted(match) || isMatchSkipped(match)
-        ),
-      }))
-      .filter(round => round.matches.length > 0);
+    const regeneratedAt = Date.now();
+    const currentConfig = buildScheduleConfiguration(players, activeSession.numCourts);
+    const plan = getRegenerationPlan(activeSession.rounds);
 
-    const rounds = [...completedRounds];
+    // Keep all history through the last completed match, including TBD gaps;
+    // replace only unplayed matches after it and reset matching history.
+    const rounds = [...plan.rounds];
     let upcomingCount = 0;
-    let nextRoundNumber = rounds.reduce((max, round) => Math.max(max, round.roundNumber), 0) + 1;
+    let nextRoundNumber = plan.firstRoundNumber;
+    const percentageStartRound = nextRoundNumber;
     let safety = 0;
     while (upcomingCount < 5 && safety < 50) {
-      const round = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber);
+      const round = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber, {
+        percentageBaselineRound: percentageStartRound,
+        matchupHistoryStartRound: percentageStartRound,
+      });
       if (round.matches.length === 0) break;
       rounds.push(round);
       upcomingCount += round.matches.length;
@@ -369,7 +526,25 @@ export function AppContent({
       safety++;
     }
 
-    const updatedSession: SessionState = { ...activeSession, rounds };
+    const regeneration = {
+      id: `regen_${regeneratedAt}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: regeneratedAt,
+      firstRoundNumber: percentageStartRound,
+      replacedMatches: plan.replacedMatches,
+      generatedMatches: upcomingCount,
+      changes: [
+        ...describeScheduleChanges(activeSession.lastGeneratedConfig, currentConfig),
+        'Matchup history and skipped matchup bans reset for the regenerated schedule.',
+      ],
+    };
+    const updatedSession: SessionState = {
+      ...activeSession,
+      rounds,
+      lastGeneratedConfig: currentConfig,
+      playPercentageStartRound: percentageStartRound,
+      matchupHistoryStartRound: percentageStartRound,
+      regenerationHistory: [...(activeSession.regenerationHistory ?? []), regeneration],
+    };
     setActiveSession(updatedSession);
     setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
     setShowRegenerateConfirm(false);
@@ -380,6 +555,13 @@ export function AppContent({
   const handleShowMoreUpcoming = () => {
     if (!activeSession) return;
     if (players.filter(p => p.active).length < 4) return;
+    if (
+      activeSession.lastGeneratedConfig &&
+      !scheduleConfigurationsMatch(
+        activeSession.lastGeneratedConfig,
+        buildScheduleConfiguration(players, activeSession.numCourts)
+      )
+    ) return;
 
     const targetVisible = upcomingVisibleCount + 5;
     const currentUpcoming = activeSession.rounds.reduce(
@@ -398,7 +580,10 @@ export function AppContent({
     let nextRoundNumber = rounds.reduce((max, round) => Math.max(max, round.roundNumber), 0) + 1;
     let safety = 0;
     while (upcomingCount < targetVisible && safety < 50) {
-      const round = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber);
+      const round = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber, {
+        percentageBaselineRound: activeSession.playPercentageStartRound,
+        matchupHistoryStartRound: activeSession.matchupHistoryStartRound,
+      });
       if (round.matches.length === 0) break;
       rounds.push(round);
       upcomingCount += round.matches.length;
@@ -424,6 +609,9 @@ export function AppContent({
       numCourts: numCourtsInput,
       targetScore: targetScoreInput,
       rounds: [],
+      lastGeneratedConfig: buildScheduleConfiguration(players, numCourtsInput),
+      playPercentageStartRound: 1,
+      matchupHistoryStartRound: 1,
     };
 
     // Generate enough rounds to keep the next 5 matches queued
@@ -478,6 +666,38 @@ export function AppContent({
     setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
   };
 
+  const handleGenerateTestScores = () => {
+    if (!settings.debugMode || !activeSession) return;
+
+    const matchesToScore = activeSession.rounds
+      .flatMap(round =>
+        round.matches
+          .filter(match => !isMatchSkipped(match) && !isMatchCompleted(match))
+          .map(match => ({ roundId: round.id, matchId: match.id }))
+      )
+      .slice(0, 5);
+    if (matchesToScore.length === 0) return;
+
+    const targetScore = activeSession.targetScore ?? 11;
+    const generatedScores = new Map(
+      matchesToScore.map(({ roundId, matchId }) => [
+        `${roundId}:${matchId}`,
+        generateTestScore(targetScore),
+      ])
+    );
+    const updatedRounds = activeSession.rounds.map(round => ({
+      ...round,
+      matches: round.matches.map(match => {
+        const score = generatedScores.get(`${round.id}:${match.id}`);
+        return score ? { ...match, score } : match;
+      }),
+    }));
+
+    const updatedSession = { ...activeSession, rounds: updatedRounds };
+    setActiveSession(updatedSession);
+    setSessions(prev => prev.map(session => session.id === updatedSession.id ? updatedSession : session));
+  };
+
   const handleToggleSkipMatch = (roundId: string, matchId: string) => {
     if (!activeSession) return;
     const targetMatch = activeSession.rounds
@@ -488,28 +708,33 @@ export function AppContent({
     const willSkip = !targetMatch.skipped;
     const skippedKey = willSkip ? getMatchKey(targetMatch) : null;
 
-    const updatedRounds = activeSession.rounds
-      .map(r => {
-        const matches = r.matches
-          .map(m => {
-            if (r.id === roundId && m.id === matchId) {
-              return { ...m, skipped: !m.skipped };
+    let targetReached = false;
+    const updatedRounds = orderRounds(activeSession.rounds)
+      .map(round => {
+        const matches = round.matches
+          .map(match => {
+            if (round.id === roundId && match.id === matchId) {
+              targetReached = true;
+              return {
+                ...match,
+                skipped: !match.skipped,
+              };
             }
-            // Remove other unplayed upcoming matches with the same matchup so
-            // a skipped matchup cannot appear again later in this session.
+            // Only remove duplicate upcoming matchups after the skipped match.
             if (
               willSkip &&
+              targetReached &&
               skippedKey &&
-              getMatchKey(m) === skippedKey &&
-              !isMatchSkipped(m) &&
-              !isMatchCompleted(m)
+              getMatchKey(match) === skippedKey &&
+              !isMatchSkipped(match) &&
+              !isMatchCompleted(match)
             ) {
               return null;
             }
-            return m;
+            return match;
           })
-          .filter((m): m is Match => m !== null);
-        return { ...r, matches };
+          .filter((match): match is Match => match !== null);
+        return { ...round, matches };
       })
       .filter(r => r.matches.length > 0);
 
@@ -545,6 +770,13 @@ export function AppContent({
   useEffect(() => {
     if (!activeSession || activeSession.completed) return;
     if (players.filter(p => p.active).length < 4) return;
+    if (
+      activeSession.lastGeneratedConfig &&
+      !scheduleConfigurationsMatch(
+        activeSession.lastGeneratedConfig,
+        buildScheduleConfiguration(players, activeSession.numCourts)
+      )
+    ) return;
 
     const remaining = activeSession.rounds.reduce(
       (count, r) =>
@@ -558,7 +790,10 @@ export function AppContent({
     let nextRoundNumber = rounds.reduce((max, r) => Math.max(max, r.roundNumber), 0) + 1;
 
     while (upcoming < 5) {
-      const newRound = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber);
+      const newRound = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber, {
+        percentageBaselineRound: activeSession.playPercentageStartRound,
+        matchupHistoryStartRound: activeSession.matchupHistoryStartRound,
+      });
       if (newRound.matches.length === 0) break;
       rounds = [...rounds, newRound];
       upcoming += newRound.matches.length;
@@ -586,6 +821,13 @@ export function AppContent({
   };
 
   const activePlayersList = players.filter(p => p.active);
+  const scheduleNeedsRegeneration = Boolean(
+    activeSession?.lastGeneratedConfig &&
+    !scheduleConfigurationsMatch(
+      activeSession.lastGeneratedConfig,
+      buildScheduleConfiguration(players, activeSession.numCourts)
+    )
+  );
   const playerStats = computePlayerStats(knownPlayers, activeSession?.rounds || [])
     .filter(stats => activePlayerIds.has(stats.playerId) || stats.gamesPlayed > 0);
 
@@ -649,8 +891,9 @@ export function AppContent({
     ? getSessionHistorySummary(finishedSession)
     : null;
 
+  const orderedRounds = activeSession ? orderRounds(activeSession.rounds) : [];
   const loggedRounds = activeSession
-    ? activeSession.rounds
+    ? orderedRounds
         .map(round => ({
           round,
           matches: round.matches.filter(m => isMatchCompleted(m) || isMatchSkipped(m)),
@@ -663,9 +906,15 @@ export function AppContent({
         0
       )
     : 0;
+  const skippedMatchesCount = activeSession
+    ? activeSession.rounds.reduce(
+        (count, round) => count + round.matches.filter(match => isMatchSkipped(match)).length,
+        0
+      )
+    : 0;
 
   const upcomingMatches = activeSession
-    ? activeSession.rounds.flatMap(round =>
+    ? orderedRounds.flatMap(round =>
         round.matches
           .filter(m => !isMatchSkipped(m) && !isMatchCompleted(m))
           .map(match => ({ round, match }))
@@ -683,6 +932,39 @@ export function AppContent({
       return groups;
     },
     []
+  );
+  const regenerationHistory = [...(activeSession?.regenerationHistory ?? [])].reverse();
+  const unanchoredRegenerations = regenerationHistory.filter(
+    regeneration =>
+      regeneration.firstRoundNumber === undefined ||
+      !orderedRounds.some(round => round.roundNumber === regeneration.firstRoundNumber)
+  );
+  const renderRegenerationMessage = (regeneration: ScheduleRegeneration) => (
+    <div
+      key={regeneration.id}
+      className="rounded-2xl border border-sky-200 bg-sky-50 p-4 space-y-2"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-sm font-bold text-sky-950">
+          <RefreshCw className="h-4 w-4" />
+          <span>Upcoming matches regenerated</span>
+        </div>
+        <time
+          className="text-xs text-sky-800"
+          dateTime={new Date(regeneration.timestamp).toISOString()}
+        >
+          {new Date(regeneration.timestamp).toLocaleString()}
+        </time>
+      </div>
+      <p className="text-xs text-sky-900">
+        Replaced {regeneration.replacedMatches} upcoming games with {regeneration.generatedMatches} new games.
+      </p>
+      <ul className="space-y-1 text-xs text-sky-900">
+        {regeneration.changes.map((change, index) => (
+          <li key={`${regeneration.id}-change-${index}`}>{change}</li>
+        ))}
+      </ul>
+    </div>
   );
 
   const renderSittingOut = (round: Round) => {
@@ -805,7 +1087,7 @@ export function AppContent({
         <div className="max-w-4xl mx-auto px-3 py-2 flex items-center justify-between">
           <div className="flex items-center space-x-2">
             <div className="w-9 h-9 rounded-full bg-lime-400 flex items-center justify-center shadow">
-              <span className="text-xl font-black text-emerald-950">🥒</span>
+              <img src="/pickleball-mascot.svg" alt="" className="w-full h-full object-contain" />
             </div>
             <div>
               <h1 className="text-lg font-bold tracking-tight leading-none">PicklePro Matchup</h1>
@@ -869,7 +1151,7 @@ export function AppContent({
             ) : (
               <div className="space-y-4">
                 {/* Session Header Card */}
-                <div className="bg-gradient-to-r from-emerald-900 to-teal-900 text-white rounded-2xl p-4 shadow-md flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
+                <div className="sticky top-[52px] z-20 bg-gradient-to-r from-emerald-900 to-teal-900 text-white rounded-2xl p-4 shadow-md flex flex-col md:flex-row justify-between items-start md:items-center gap-3">
                   <div>
                     <div className="flex items-center space-x-2">
                       <span className="px-2 py-0.5 rounded-full text-xs font-bold uppercase tracking-wide bg-lime-400 text-emerald-950">
@@ -881,7 +1163,7 @@ export function AppContent({
                     </div>
                     <h2 className="text-xl font-black mt-0.5 text-white">{activeSession.name}</h2>
                     <p className="text-emerald-200 text-xs mt-0.5">
-                      {`${loggedMatchesCount} scores logged • ${upcomingMatches.length} matches upcoming • ${activePlayersList.length} Active Players`}
+                      {`${loggedMatchesCount} games logged • ${skippedMatchesCount} matches skipped • ${upcomingMatches.length} matches upcoming • ${activePlayersList.length} Active Players`}
                     </p>
                   </div>
 
@@ -908,50 +1190,88 @@ export function AppContent({
                 <div className="space-y-4">
                   {/* Logged Scores */}
                   <div className="space-y-2.5">
-                    <div className="flex justify-between items-center">
-                      <h3 className="text-lg font-bold text-slate-900">Logged Scores</h3>
-                      <span className="text-xs text-slate-500 font-medium">{loggedMatchesCount} logged</span>
+                    <div className="flex justify-between items-center gap-3">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-lg font-bold text-slate-900">Games Logged</h3>
+                        <span className="text-xs text-slate-500 font-medium">{loggedMatchesCount} games logged</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setLoggedMatchesExpanded(expanded => !expanded)}
+                        aria-expanded={loggedMatchesExpanded}
+                        aria-controls="logged-matches-content"
+                        aria-label={`${loggedMatchesExpanded ? 'Collapse' : 'Expand'} logged matches`}
+                        className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-lg"
+                      >
+                        {loggedMatchesExpanded ? 'Hide' : 'Show'}
+                        <ChevronDown className={`w-4 h-4 transition-transform ${loggedMatchesExpanded ? 'rotate-180' : ''}`} />
+                      </button>
                     </div>
+                    <div id="logged-matches-content" hidden={!loggedMatchesExpanded} className="space-y-2.5">
                     {loggedRounds.length === 0 ? (
                       <div className="bg-white rounded-2xl border border-slate-200 p-4 text-center text-sm text-slate-500">
-                        No scores logged yet. Enter scores for the upcoming matches below.
+                        No games logged yet. Enter scores for the upcoming matches below.
                       </div>
                     ) : (
                       loggedRounds.map(({ round, matches }) => {
                         const hasCompleted = matches.some(match => isMatchCompleted(match));
                         const hasSkipped = matches.some(match => isMatchSkipped(match));
+                        const hasUpcomingMatch = upcomingMatches.some(
+                          ({ round: upcomingRound }) => upcomingRound.roundNumber === round.roundNumber
+                        );
                         return (
-                        <div key={round.id} className="bg-white rounded-2xl p-4 border border-slate-200">
-                          <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
-                            <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
-                              Round {round.roundNumber}
-                            </span>
-                            <span className="text-xs text-slate-500 font-medium">
-                              {hasCompleted && hasSkipped
-                                ? '✅ Completed • Skipped'
-                                : hasCompleted
-                                ? '✅ Completed'
-                                : 'Skipped'}
-                            </span>
+                        <div key={round.id} className="space-y-2">
+                          {!hasUpcomingMatch && regenerationHistory
+                            .filter(regeneration => regeneration.firstRoundNumber === round.roundNumber)
+                            .map(renderRegenerationMessage)}
+                          <div className="bg-white rounded-2xl p-4 border border-slate-200">
+                            <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
+                              <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
+                                Round {round.roundNumber}
+                              </span>
+                              <span className="text-xs text-slate-500 font-medium">
+                                {hasCompleted && hasSkipped
+                                  ? '✅ Completed • Skipped'
+                                  : hasCompleted
+                                  ? '✅ Completed'
+                                  : 'Skipped'}
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                              {matches.map(match => renderMatchCard(round, match))}
+                            </div>
+                            {renderSittingOut(round)}
                           </div>
-                          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                            {matches.map(match => renderMatchCard(round, match))}
-                          </div>
-                          {renderSittingOut(round)}
                         </div>
                         );
                       })
                     )}
+                    </div>
                   </div>
 
                   {/* Upcoming Matches */}
                   <div className="space-y-2.5">
-                    <div className="flex justify-between items-center">
-                      <h3 className="text-lg font-bold text-slate-900">Upcoming Matches</h3>
-                      <span className="text-xs text-slate-500 font-medium">
-                        Next {nextUpcomingMatches.length} of {upcomingMatches.length}
-                      </span>
+                    <div className="flex justify-between items-center gap-3">
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-lg font-bold text-slate-900">Upcoming Matches</h3>
+                        <span className="text-xs text-slate-500 font-medium">
+                          Next {nextUpcomingMatches.length} of {upcomingMatches.length}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setUpcomingMatchesExpanded(expanded => !expanded)}
+                        aria-expanded={upcomingMatchesExpanded}
+                        aria-controls="upcoming-matches-content"
+                        aria-label={`${upcomingMatchesExpanded ? 'Collapse' : 'Expand'} upcoming matches`}
+                        className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-lg"
+                      >
+                        {upcomingMatchesExpanded ? 'Hide' : 'Show'}
+                        <ChevronDown className={`w-4 h-4 transition-transform ${upcomingMatchesExpanded ? 'rotate-180' : ''}`} />
+                      </button>
                     </div>
+                    <div id="upcoming-matches-content" hidden={!upcomingMatchesExpanded} className="space-y-2.5">
+                    {unanchoredRegenerations.map(renderRegenerationMessage)}
                     {nextUpcomingMatches.length === 0 ? (
                       <div className="bg-white rounded-2xl border border-slate-200 p-4 text-center text-sm text-slate-500">
                         No upcoming matches. Finish the session to see the summary.
@@ -960,17 +1280,22 @@ export function AppContent({
                       <>
                         <div className="space-y-4">
                           {upcomingRoundGroups.map(({ round, matches }) => (
-                            <div key={round.id} className="bg-white rounded-2xl p-4 border border-slate-200">
-                              <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
-                                <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
-                                  Round {round.roundNumber}
-                                </span>
-                                <span className="text-xs text-slate-500 font-medium">⏳ Upcoming</span>
+                            <div key={round.id} className="space-y-2">
+                              {regenerationHistory
+                                .filter(regeneration => regeneration.firstRoundNumber === round.roundNumber)
+                                .map(renderRegenerationMessage)}
+                              <div className="bg-white rounded-2xl p-4 border border-slate-200">
+                                <div className="flex justify-between items-center mb-3 pb-2 border-b border-slate-100">
+                                  <span className="font-black text-sm uppercase tracking-wider text-emerald-900 bg-emerald-100 px-3 py-1 rounded-lg">
+                                    Round {round.roundNumber}
+                                  </span>
+                                  <span className="text-xs text-slate-500 font-medium">⏳ Upcoming</span>
+                                </div>
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                  {matches.map(match => renderMatchCard(round, match))}
+                                </div>
+                                {renderSittingOut(round)}
                               </div>
-                              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                                {matches.map(match => renderMatchCard(round, match))}
-                              </div>
-                              {renderSittingOut(round)}
                             </div>
                           ))}
                         </div>
@@ -978,7 +1303,8 @@ export function AppContent({
                           <button
                             type="button"
                             onClick={handleShowMoreUpcoming}
-                            disabled={activePlayersList.length < 4}
+                            disabled={activePlayersList.length < 4 || scheduleNeedsRegeneration}
+                            title={scheduleNeedsRegeneration ? 'Regenerate upcoming matches to apply player changes' : undefined}
                             className="px-4 py-2 bg-white hover:bg-slate-50 disabled:opacity-40 text-emerald-700 border border-emerald-300 rounded-xl text-sm font-bold shadow-2xs transition"
                           >
                             Show More Upcoming Matches
@@ -995,6 +1321,7 @@ export function AppContent({
                         </div>
                       </>
                     )}
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1244,7 +1571,7 @@ export function AppContent({
                   <span>Session Standings & Leaderboard</span>
                 </h2>
                 <span className="text-xs text-slate-500">
-                  {activeSession ? `${activeSession.rounds.length} rounds played` : 'No active session'}
+                  {activeSession ? `${loggedMatchesCount} games logged` : 'No active session'}
                 </span>
               </div>
               <p className="text-xs text-slate-500 mb-3">{PLACING_RULE_DESCRIPTION}</p>
@@ -1542,35 +1869,76 @@ export function AppContent({
                 </button>
               </div>
 
-            </div>
-
-            <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
-              <div className="flex items-center justify-between gap-3">
+              <div className="flex items-center justify-between py-3">
                 <div>
-                  <h3 className="font-bold text-slate-900">Matchup Algorithm Debug</h3>
-                  <p className="text-xs text-slate-500">Match order, skip status, scheduling state, and future matchup adjustments</p>
+                  <h4 className="font-bold text-slate-900 text-sm">Debug Mode</h4>
+                  <p className="text-xs text-slate-500">
+                    Enable tools for generating test scores in an active session
+                  </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => setShowMatchDebug(show => !show)}
-                  aria-expanded={showMatchDebug}
-                  aria-controls="matchup-debug-dump"
-                  className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                  role="switch"
+                  aria-checked={settings.debugMode}
+                  aria-label="Debug Mode"
+                  onClick={() => {
+                    const debugMode = !settings.debugMode;
+                    setSettings(current => ({ ...current, debugMode }));
+                    if (!debugMode) setShowMatchDebug(false);
+                  }}
+                  className={`w-12 h-6 flex items-center rounded-full p-1 transition ${
+                    settings.debugMode ? 'bg-emerald-600 justify-end' : 'bg-slate-300 justify-start'
+                  }`}
                 >
-                  {showMatchDebug ? 'Show Less' : 'Show Me'}
+                  <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
                 </button>
               </div>
-              {showMatchDebug && (
-                <textarea
-                  id="matchup-debug-dump"
-                  readOnly
-                  value={matchupDebugDump}
-                  rows={16}
-                  className="w-full mt-3 rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  aria-label="Matchup algorithm debug dump"
-                />
-              )}
             </div>
+
+            {settings.debugMode && (
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h3 className="font-bold text-slate-900">Matchup Algorithm Debug</h3>
+                    <p className="text-xs text-slate-500">Match order, skip status, scheduling state, and future matchup adjustments</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowMatchDebug(show => !show)}
+                    aria-expanded={showMatchDebug}
+                    aria-controls="matchup-debug-dump"
+                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                  >
+                    {showMatchDebug ? 'Show Less' : 'Show More'}
+                  </button>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100 pt-3">
+                  <p className="text-xs text-slate-500">
+                    {activeSession
+                      ? 'Generate random final scores for up to 5 upcoming matches.'
+                      : 'Start an active session to generate test scores.'}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleGenerateTestScores}
+                    disabled={!activeSession || upcomingMatches.length === 0}
+                    className="px-3 py-2 bg-amber-100 hover:bg-amber-200 disabled:opacity-40 text-amber-900 rounded-xl text-xs font-bold transition"
+                  >
+                    Generate Test Scores
+                  </button>
+                </div>
+                {showMatchDebug && (
+                  <textarea
+                    id="matchup-debug-dump"
+                    readOnly
+                    value={matchupDebugDump}
+                    rows={16}
+                    className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                    aria-label="Matchup algorithm debug dump"
+                  />
+                )}
+              </div>
+            )}
           </div>
         )}
       </main>
@@ -1843,9 +2211,12 @@ export function AppContent({
                   Regenerate Upcoming Matches?
                 </h3>
                 <p className="text-sm text-slate-600 mt-1">
-                  This replaces all unscored upcoming matches with new matchups using your current
-                  active players and play percentages. Logged scores and completed matches are kept,
-                  and skipped matchups are not generated again.
+                  This replaces unplayed matches after the latest completed match with new matchups
+                  using your current players and play percentages. Earlier TBD gaps, completed scores,
+                  and skipped matches stay in place.
+                </p>
+                <p className="text-sm font-semibold text-emerald-800 mt-2">
+                  Regenerating from Round {getRegenerationPlan(activeSession.rounds).firstRoundNumber}, Court 1.
                 </p>
                 {activePlayersList.length < 4 && (
                   <p className="text-xs font-semibold text-rose-600 mt-2">

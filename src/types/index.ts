@@ -29,6 +29,24 @@ export interface Round {
   timestamp: number;
 }
 
+export interface SessionScheduleConfiguration {
+  numCourts: number;
+  players: Array<{
+    id: string;
+    name: string;
+    playPercentage: number;
+  }>;
+}
+
+export interface ScheduleRegeneration {
+  id: string;
+  timestamp: number;
+  firstRoundNumber?: number;
+  replacedMatches: number;
+  generatedMatches: number;
+  changes: string[];
+}
+
 export interface PlayerStats {
   playerId: string;
   name: string;
@@ -51,10 +69,15 @@ export interface SessionState {
   targetScore?: number; // 11, 15, or 21; defaults to 11 for older sessions
   rounds: Round[];
   completed?: boolean; // true once the user finishes the session
+  lastGeneratedConfig?: SessionScheduleConfiguration;
+  playPercentageStartRound?: number;
+  matchupHistoryStartRound?: number;
+  regenerationHistory?: ScheduleRegeneration[];
 }
 
 export interface AppSettings {
   sunlightMode: boolean; // Ultra high-contrast outdoor mode
   soundEnabled: boolean;
   defaultCourts: number;
+  debugMode: boolean;
 }
