@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X, RefreshCw, SkipForward, Undo2 } from 'lucide-react';
-import type { Player, Match, Round, SessionState, AppSettings } from '../types';
+import type { Player, Match, Round, SessionState, AppSettings, PlayerStats } from '../types';
 import {
   clampPlayPercentage,
   computePlayerStats,
@@ -30,6 +30,33 @@ interface AppProps {
 
 function normalizePlayerName(name: string): string {
   return name.trim().toLowerCase();
+}
+
+const PLACING_RULE_DESCRIPTION =
+  'Placing is based on win percentage (wins / games played), then average point differential ((points for - points against) / games played).';
+
+function averagePointDiff(stats: PlayerStats): number {
+  return stats.gamesPlayed > 0 ? stats.pointDiff / stats.gamesPlayed : 0;
+}
+
+function formatWinRate(stats: PlayerStats): string {
+  const winRate = stats.gamesPlayed > 0 ? (stats.wins / stats.gamesPlayed) * 100 : 0;
+  return `${winRate.toFixed(1)}%`;
+}
+
+function formatAveragePointDiff(stats: PlayerStats): string {
+  const average = averagePointDiff(stats);
+  return `${average > 0 ? '+' : ''}${average.toFixed(2)}`;
+}
+
+function comparePlayerStats(a: PlayerStats, b: PlayerStats): number {
+  if (a.gamesPlayed === 0 && b.gamesPlayed > 0) return 1;
+  if (b.gamesPlayed === 0 && a.gamesPlayed > 0) return -1;
+
+  const aWinRate = a.gamesPlayed > 0 ? a.wins / a.gamesPlayed : 0;
+  const bWinRate = b.gamesPlayed > 0 ? b.wins / b.gamesPlayed : 0;
+  if (aWinRate !== bWinRate) return bWinRate - aWinRate;
+  return averagePointDiff(b) - averagePointDiff(a);
 }
 
 function ScoreInput({
@@ -549,22 +576,22 @@ export function AppContent({
         matches: round.matches.filter(match => isMatchCompleted(match)),
       }))
       .filter(round => round.matches.length > 0);
-    const sortedStats = [...computePlayerStats(players, completedRounds)].sort((a, b) => {
-      if (b.wins !== a.wins) return b.wins - a.wins;
-      if (b.pointDiff !== a.pointDiff) return b.pointDiff - a.pointDiff;
-      return b.pointsFor - a.pointsFor;
-    });
+    const sortedStats = [...computePlayerStats(players, completedRounds)].sort(comparePlayerStats);
     const playedStats = sortedStats.filter(s => s.gamesPlayed > 0);
     const winner = playedStats[0] ? playedStats[0].name : '—';
 
     const playerIds = new Set<string>();
+    const currentPlayerIds = new Set(players.map(player => player.id));
+    const addCurrentPlayer = (id: string) => {
+      if (currentPlayerIds.has(id)) playerIds.add(id);
+    };
     let games = 0;
     sess.rounds.forEach(round => {
-      round.sittingOut.forEach(id => playerIds.add(id));
+      round.sittingOut.forEach(addCurrentPlayer);
       round.matches.forEach(match => {
         if (isMatchCompleted(match)) games += 1;
-        match.team1.forEach(id => playerIds.add(id));
-        match.team2.forEach(id => playerIds.add(id));
+        match.team1.forEach(addCurrentPlayer);
+        match.team2.forEach(addCurrentPlayer);
       });
     });
 
@@ -1173,6 +1200,7 @@ export function AppContent({
                   {activeSession ? `${activeSession.rounds.length} rounds played` : 'No active session'}
                 </span>
               </div>
+              <p className="text-xs text-slate-500 mb-3">{PLACING_RULE_DESCRIPTION}</p>
 
               {!hasActiveSession ? (
                 <p className="text-center py-8 text-slate-500">
@@ -1188,17 +1216,13 @@ export function AppContent({
                         <th className="py-2 px-2">Rank & Player</th>
                         <th className="py-2 px-2 text-center">Played</th>
                         <th className="py-2 px-2 text-center">Record (W-L)</th>
-                        <th className="py-2 px-2 text-center">Point Diff</th>
+                        <th className="py-2 px-2 text-center">Avg Point Diff</th>
                         <th className="py-2 px-2 text-center">Win %</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 text-sm">
-                      {playerStats
-                        .sort((a, b) => {
-                          if (b.wins !== a.wins) return b.wins - a.wins;
-                          if (b.pointDiff !== a.pointDiff) return b.pointDiff - a.pointDiff;
-                          return b.pointsFor - a.pointsFor;
-                        })
+                      {[...playerStats]
+                        .sort(comparePlayerStats)
                         .map((row, idx) => (
                           <tr key={row.playerId} className="hover:bg-slate-50/80">
                             <td className="py-2 px-2 font-semibold text-slate-900 flex items-center space-x-2">
@@ -1223,16 +1247,18 @@ export function AppContent({
                             </td>
                             <td
                               className={`py-2 px-2 text-center font-bold ${
-                                row.pointDiff > 0
+                                averagePointDiff(row) > 0
                                   ? 'text-emerald-600'
-                                  : row.pointDiff < 0
+                                  : averagePointDiff(row) < 0
                                   ? 'text-rose-600'
                                   : 'text-slate-500'
                               }`}
                             >
-                              {row.pointDiff > 0 ? `+${row.pointDiff}` : row.pointDiff}
+                              {formatAveragePointDiff(row)}
                             </td>
-                            <td className="py-2 px-2 text-center text-slate-700 font-semibold">{row.winRate}%</td>
+                            <td className="py-2 px-2 text-center text-slate-700 font-semibold">
+                              {formatWinRate(row)}
+                            </td>
                           </tr>
                         ))}
                     </tbody>
@@ -1309,6 +1335,7 @@ export function AppContent({
                             {/* Session Stats */}
                             <div className="bg-white rounded-xl border border-slate-200 p-3">
                               <h5 className="font-bold text-slate-900 text-sm mb-2">Session Stats</h5>
+                              <p className="text-[11px] text-slate-500 mb-2">{PLACING_RULE_DESCRIPTION}</p>
                               {stats.length === 0 ? (
                                 <p className="text-xs text-slate-500">No played games recorded for this session.</p>
                               ) : (
@@ -1319,7 +1346,7 @@ export function AppContent({
                                         <th className="py-2 px-2">Rank & Player</th>
                                         <th className="py-2 px-2 text-center">Played</th>
                                         <th className="py-2 px-2 text-center">Record (W-L)</th>
-                                        <th className="py-2 px-2 text-center">Point Diff</th>
+                                        <th className="py-2 px-2 text-center">Avg Point Diff</th>
                                         <th className="py-2 px-2 text-center">Win %</th>
                                       </tr>
                                     </thead>
@@ -1350,17 +1377,17 @@ export function AppContent({
                                           </td>
                                           <td
                                             className={`py-1.5 px-2 text-center font-bold ${
-                                              row.pointDiff > 0
+                                              averagePointDiff(row) > 0
                                                 ? 'text-emerald-600'
-                                                : row.pointDiff < 0
+                                                : averagePointDiff(row) < 0
                                                 ? 'text-rose-600'
                                                 : 'text-slate-500'
                                             }`}
                                           >
-                                            {row.pointDiff > 0 ? `+${row.pointDiff}` : row.pointDiff}
+                                            {formatAveragePointDiff(row)}
                                           </td>
                                           <td className="py-1.5 px-2 text-center text-slate-700 font-semibold">
-                                            {row.winRate}%
+                                            {formatWinRate(row)}
                                           </td>
                                         </tr>
                                       ))}
@@ -1467,6 +1494,7 @@ export function AppContent({
                   <div className="w-4 h-4 rounded-full bg-white shadow-md"></div>
                 </button>
               </div>
+
             </div>
 
             <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4">
@@ -1611,6 +1639,7 @@ export function AppContent({
                   <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-700">Winner</p>
                   <p className="text-lg font-black text-emerald-950">{finishedSessionSummary.winner}</p>
                 </div>
+                <p className="text-[11px] text-slate-500">{PLACING_RULE_DESCRIPTION}</p>
 
                 <div className="overflow-x-auto">
                   <table className="w-full text-left border-collapse">
@@ -1619,7 +1648,7 @@ export function AppContent({
                         <th className="py-2 px-2">Rank &amp; Player</th>
                         <th className="py-2 px-2 text-center">Played</th>
                         <th className="py-2 px-2 text-center">W-L</th>
-                        <th className="py-2 px-2 text-center">Diff</th>
+                        <th className="py-2 px-2 text-center">Avg Point Diff</th>
                         <th className="py-2 px-2 text-center">Win %</th>
                       </tr>
                     </thead>
@@ -1650,17 +1679,17 @@ export function AppContent({
                           </td>
                           <td
                             className={`py-2 px-2 text-center font-bold ${
-                              row.pointDiff > 0
+                              averagePointDiff(row) > 0
                                 ? 'text-emerald-600'
-                                : row.pointDiff < 0
+                                : averagePointDiff(row) < 0
                                 ? 'text-rose-600'
                                 : 'text-slate-500'
                             }`}
                           >
-                            {row.pointDiff > 0 ? `+${row.pointDiff}` : row.pointDiff}
+                            {formatAveragePointDiff(row)}
                           </td>
                           <td className="py-2 px-2 text-center text-slate-700 font-semibold">
-                            {row.winRate}%
+                            {formatWinRate(row)}
                           </td>
                         </tr>
                       ))}
