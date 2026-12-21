@@ -1,7 +1,14 @@
 import { useState, useEffect } from 'react';
-import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X } from 'lucide-react';
+import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X, RefreshCw } from 'lucide-react';
 import type { Player, Match, Round, SessionState, AppSettings } from '../types';
-import { computePlayerStats, generateSocialRound, isSessionFinished } from '../utils/rotations';
+import {
+  clampPlayPercentage,
+  computePlayerStats,
+  generateSocialRound,
+  getEffectivePlayPercentage,
+  isPlayPercentageOverridden,
+  isSessionFinished,
+} from '../utils/rotations';
 import { playSound } from '../utils/storage';
 
 interface AppProps {
@@ -63,6 +70,53 @@ function ScoreInput({
   );
 }
 
+function PercentInput({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (value: string) => boolean;
+}) {
+  const [draft, setDraft] = useState(String(value));
+
+  const commit = () => {
+    if (draft === '') {
+      setDraft(String(value));
+      return;
+    }
+    const parsed = Math.floor(Number(draft));
+    if (!Number.isFinite(parsed)) {
+      setDraft(String(value));
+      return;
+    }
+    const clamped = Math.max(1, Math.min(100, parsed));
+    const accepted = onCommit(String(clamped));
+    setDraft(accepted ? String(clamped) : String(value));
+  };
+
+  return (
+    <div className="flex items-center gap-0.5">
+      <input
+        type="text"
+        inputMode="numeric"
+        pattern="[0-9]*"
+        maxLength={3}
+        value={draft}
+        aria-label="Play percentage"
+        title="Percentage of games this player wants to play"
+        onFocus={e => e.target.select()}
+        onChange={e => setDraft(e.target.value.replace(/\D/g, '').slice(0, 3))}
+        onBlur={commit}
+        onKeyDown={e => {
+          if (e.key === 'Enter') e.currentTarget.blur();
+        }}
+        className="w-12 h-8 px-1.5 text-center text-sm font-black text-slate-900 bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+      />
+      <span className="text-xs font-bold text-slate-500">%</span>
+    </div>
+  );
+}
+
 export function AppContent({
   players,
   setPlayers,
@@ -95,6 +149,8 @@ export function AppContent({
   const [showBatchModal, setShowBatchModal] = useState(false);
   const [playerAddError, setPlayerAddError] = useState('');
   const [batchAddError, setBatchAddError] = useState('');
+  const [percentageNotice, setPercentageNotice] = useState('');
+  const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false);
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [showMatchDebug, setShowMatchDebug] = useState(false);
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
@@ -128,6 +184,7 @@ export function AppContent({
       id: 'p_' + Date.now() + Math.random().toString(36).substring(2, 6),
       name,
       active: true,
+      playPercentage: 100,
       createdAt: Date.now(),
     };
     setPlayers(prev => [...prev, newPlayer]);
@@ -135,6 +192,7 @@ export function AppContent({
     setDeletedPlayerNames(prev => prev.filter(deletedName => deletedName !== normalizedName));
     setNewPlayerName('');
     setPlayerAddError('');
+    setPercentageNotice('');
     playSound('beep', settings.soundEnabled);
   };
 
@@ -162,6 +220,7 @@ export function AppContent({
       id: 'p_' + Date.now() + '_' + i,
       name,
       active: true,
+      playPercentage: 100,
       createdAt: Date.now() + i,
     }));
 
@@ -171,19 +230,23 @@ export function AppContent({
     setBatchNames('');
     setBatchAddError('');
     setShowBatchModal(false);
+    setPercentageNotice('');
     playSound('success', settings.soundEnabled);
   };
 
   const togglePlayerActive = (id: string) => {
+    setPercentageNotice('');
     setPlayers(prev => prev.map(p => p.id === id ? { ...p, active: !p.active } : p));
   };
 
   const setAllPlayersActive = (active: boolean) => {
+    setPercentageNotice('');
     setPlayers(prev => prev.map(p => ({ ...p, active })));
   };
 
   const deletePlayer = (id: string) => {
     const player = players.find(p => p.id === id);
+    setPercentageNotice('');
     setPlayers(prev => prev.filter(p => p.id !== id));
     if (player) {
       const normalizedName = normalizePlayerName(player.name);
@@ -191,6 +254,56 @@ export function AppContent({
         prev.includes(normalizedName) ? prev : [...prev, normalizedName]
       );
     }
+  };
+
+  const handleSetPlayPercentage = (id: string, value: string): boolean => {
+    const parsed = Number(value);
+    if (!Number.isFinite(parsed)) return false;
+    const pct = clampPlayPercentage(parsed);
+    const activeCount = players.filter(p => p.active).length;
+    const player = players.find(p => p.id === id);
+    if (isPlayPercentageOverridden(activeCount) && pct < 100) {
+      setPercentageNotice(
+        `With ${activeCount} active players (a multiple of 4), ${player?.name ?? 'this player'} must play 100%. The ${pct}% setting will be overridden to 100%.`
+      );
+      return false;
+    }
+    setPercentageNotice('');
+    setPlayers(prev => prev.map(p => p.id === id ? { ...p, playPercentage: pct } : p));
+    return true;
+  };
+
+  const handleRegenerateUpcoming = () => {
+    if (!activeSession) return;
+    if (players.filter(p => p.active).length < 4) return;
+
+    // Keep only logged/completed matches; drop all unscored upcoming matches.
+    const completedRounds = activeSession.rounds
+      .map(round => ({
+        ...round,
+        matches: round.matches.filter(match => match.score?.completed),
+      }))
+      .filter(round => round.matches.length > 0);
+
+    const rounds = [...completedRounds];
+    let upcomingCount = 0;
+    let nextRoundNumber = rounds.reduce((max, round) => Math.max(max, round.roundNumber), 0) + 1;
+    let safety = 0;
+    while (upcomingCount < 5 && safety < 50) {
+      const round = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber);
+      if (round.matches.length === 0) break;
+      rounds.push(round);
+      upcomingCount += round.matches.length;
+      nextRoundNumber++;
+      safety++;
+    }
+
+    const updatedSession: SessionState = { ...activeSession, rounds };
+    setActiveSession(updatedSession);
+    setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
+    setShowRegenerateConfirm(false);
+    setActiveTab('session');
+    playSound('whistle', settings.soundEnabled);
   };
 
   // Start new session
@@ -540,8 +653,8 @@ export function AppContent({
             {!hasActiveSession ? (
               <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-5 sm:p-8 text-center space-y-4">
                 <img
-                  src="/pickleball-matches.jpg"
-                  alt="Yellow perforated pickleballs"
+                  src="/pickleball-friends.png"
+                  alt="Two cartoon pickleball friends playing on a court"
                   className="w-full max-w-md mx-auto h-44 sm:h-52 object-cover rounded-xl shadow-sm border border-slate-200"
                 />
                 <h2 className="text-xl font-bold text-slate-900">No Active Pickleball Session</h2>
@@ -575,7 +688,17 @@ export function AppContent({
                     </p>
                   </div>
 
-                  <div className="flex items-center space-x-3 w-full md:w-auto">
+                  <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+                    <button
+                      type="button"
+                      onClick={() => setShowRegenerateConfirm(true)}
+                      disabled={activePlayersList.length < 4}
+                      title="Regenerate upcoming matches using current active players and play percentages"
+                      className="px-3 py-2 bg-emerald-700/80 hover:bg-emerald-700 disabled:opacity-40 text-white rounded-xl text-xs font-bold border border-emerald-500/70 flex items-center gap-1.5"
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      <span>Regenerate Upcoming</span>
+                    </button>
                     <button
                       onClick={handleFinishSession}
                       className="px-4 py-2 bg-lime-400 hover:bg-lime-300 text-emerald-950 rounded-xl text-xs font-bold"
@@ -657,15 +780,60 @@ export function AppContent({
             a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
           );
           const nextSessionPlayers = sortedPlayers.filter(p => p.active);
+          const activeCount = players.filter(p => p.active).length;
+          const percentageOverridden = isPlayPercentageOverridden(activeCount);
+          const overriddenMessage =
+            percentageNotice ||
+            (percentageOverridden
+              ? `With ${activeCount} active players (a multiple of 4), everyone plays 100%. Any percentage below 100% is overridden to 100%.`
+              : '');
           return (
             <div className="space-y-4">
+              {activeSession && (
+                <div className="bg-emerald-50 rounded-2xl border border-emerald-200 p-4 space-y-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h3 className="font-bold text-slate-900">Mid-Session Adjustments</h3>
+                      <p className="text-xs text-slate-600">
+                        Change active players or play percentages, then regenerate upcoming matches. Logged scores are kept.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowRegenerateConfirm(true)}
+                      disabled={activeCount < 4}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold rounded-xl text-sm transition flex items-center justify-center gap-1.5"
+                    >
+                      <RefreshCw className="w-4 h-4" />
+                      <span>Regenerate Upcoming</span>
+                    </button>
+                  </div>
+                  {activeCount < 4 && (
+                    <p className="text-xs font-semibold text-rose-600">
+                      Select at least 4 active players to regenerate upcoming matches.
+                    </p>
+                  )}
+                </div>
+              )}
+
+              {overriddenMessage && (
+                <div
+                  role="alert"
+                  className="rounded-xl bg-amber-50 border border-amber-300 p-3 text-xs font-semibold text-amber-900"
+                >
+                  {overriddenMessage}
+                </div>
+              )}
+
               {/* Choose players for next session */}
               <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <h3 className="text-lg font-bold text-slate-900">Choose Players for Next Session</h3>
+                    <h3 className="text-lg font-bold text-slate-900">
+                      {activeSession ? 'Players for Current Session' : 'Choose Players for Next Session'}
+                    </h3>
                     <p className="text-xs text-slate-500">
-                      {nextSessionPlayers.length} of {players.length} selected
+                      {nextSessionPlayers.length} of {players.length} selected • Play % = share of games played
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
@@ -724,27 +892,43 @@ export function AppContent({
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2.5">
                     {nextSessionPlayers.map(player => {
                       const stats = activeSession ? playerStats.find(s => s.playerId === player.id) : undefined;
+                      const effectivePct = getEffectivePlayPercentage(player, activeCount);
                       return (
-                        <button
+                        <div
                           key={player.id}
-                          type="button"
-                          onClick={() => togglePlayerActive(player.id)}
-                          aria-pressed="true"
-                          title={`Remove ${player.name} from next session`}
                           className="card-contrast p-3 rounded-2xl border text-left transition flex items-center justify-between gap-2 bg-emerald-50 border-emerald-500 shadow-2xs"
                         >
-                          <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => togglePlayerActive(player.id)}
+                            aria-pressed="true"
+                            title={`Remove ${player.name} from next session`}
+                            className="min-w-0 flex-1 text-left"
+                          >
                             <h4 className="font-bold text-slate-900 text-sm truncate">{player.name}</h4>
                             {stats && (
                               <p className="text-xs text-slate-500 mt-0.5">
                                 {`${stats.gamesPlayed} games • ${stats.wins}W-${stats.losses}L`}
                               </p>
                             )}
+                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <PercentInput
+                              key={`${player.id}-${effectivePct}`}
+                              value={effectivePct}
+                              onCommit={value => handleSetPlayPercentage(player.id, value)}
+                            />
+                            <button
+                              type="button"
+                              onClick={() => togglePlayerActive(player.id)}
+                              aria-label={`Remove ${player.name} from next session`}
+                              title={`Remove ${player.name} from next session`}
+                              className="w-7 h-7 rounded-full flex items-center justify-center bg-emerald-600 text-white"
+                            >
+                              <Check className="w-4 h-4" />
+                            </button>
                           </div>
-                          <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 transition bg-emerald-600 text-white">
-                            <Check className="w-4 h-4" />
-                          </span>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -788,6 +972,11 @@ export function AppContent({
                         <span className="card-contrast font-semibold text-slate-900 text-sm truncate flex-1">
                           {player.name}
                         </span>
+                        {player.active && (
+                          <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-full px-2 py-0.5">
+                            {getEffectivePlayPercentage(player, activeCount)}%
+                          </span>
+                        )}
                         {!player.active && (
                           <button
                             type="button"
@@ -1405,6 +1594,60 @@ export function AppContent({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRM REGENERATE UPCOMING MATCHES */}
+      {showRegenerateConfirm && activeSession && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-50 flex items-center justify-center p-3 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="regenerate-matches-title"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-start gap-3">
+              <div>
+                <h3 id="regenerate-matches-title" className="text-lg font-bold text-slate-900">
+                  Regenerate Upcoming Matches?
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  This replaces all unscored upcoming matches with new matchups using your current
+                  active players and play percentages. Logged scores and completed matches are kept.
+                </p>
+                {activePlayersList.length < 4 && (
+                  <p className="text-xs font-semibold text-rose-600 mt-2">
+                    Select at least 4 active players first.
+                  </p>
+                )}
+              </div>
+              <button
+                onClick={() => setShowRegenerateConfirm(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                aria-label="Cancel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex space-x-3">
+              <button
+                type="button"
+                onClick={() => setShowRegenerateConfirm(false)}
+                className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleRegenerateUpcoming}
+                disabled={activePlayersList.length < 4}
+                className="flex-1 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
+              >
+                Regenerate
+              </button>
+            </div>
           </div>
         </div>
       )}

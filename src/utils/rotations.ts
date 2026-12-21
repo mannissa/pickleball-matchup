@@ -1,5 +1,23 @@
 import type { Player, Round, Match, PlayerStats, SessionState, TournamentSettings } from '../types';
 
+export function clampPlayPercentage(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return 100;
+  return Math.max(1, Math.min(100, Math.round(value)));
+}
+
+/**
+ * When the active player count is a multiple of 4, all active players are needed
+ * to fill the courts, so percentages below 100% are overridden to 100%.
+ */
+export function isPlayPercentageOverridden(activePlayerCount: number): boolean {
+  return activePlayerCount > 0 && activePlayerCount % 4 === 0;
+}
+
+export function getEffectivePlayPercentage(player: Player, activePlayerCount: number): number {
+  if (isPlayPercentageOverridden(activePlayerCount)) return 100;
+  return clampPlayPercentage(player.playPercentage);
+}
+
 export function isSessionFinished(sess: SessionState): boolean {
   return (
     sess.completed === true ||
@@ -96,7 +114,9 @@ export function computePlayerStats(players: Player[], rounds: Round[]): PlayerSt
  * Rules enforced:
  * - Minimizes repeat partners and opponents across all previous rounds.
  * - NO back-to-back partners (cannot be partners in the immediately preceding round).
- * - NO back-to-back sit-outs (anyone who sat out the previous round cannot sit out this round).
+ * - Respects each player's play percentage target (default 100%), distributing sits
+ *   so lower-percentage players play less often. When the active player count is a
+ *   multiple of 4, all percentages are overridden to 100%.
  */
 export function generateSocialRound(
   activePlayers: Player[],
@@ -107,11 +127,9 @@ export function generateSocialRound(
   const neededPlayers = numCourts * 4;
   const pool = [...activePlayers.filter(p => p.active)];
 
-  // Identify who sat out in the very last round (if any) to prevent consecutive sits
+  // Identify who were partners and who sat out in the very last round
   const lastRound = existingRounds.length > 0 ? existingRounds[existingRounds.length - 1] : null;
-  const satOutLastRound = new Set(lastRound ? lastRound.sittingOut : []);
-
-  // Identify who were partners in the very last round
+  const lastRoundSittingOut = new Set(lastRound ? lastRound.sittingOut : []);
   const lastRoundPartners = new Map<string, string>(); // playerId -> partnerId
   if (lastRound) {
     lastRound.matches.forEach(m => {
@@ -126,11 +144,13 @@ export function generateSocialRound(
   const partnerCount: Record<string, Record<string, number>> = {};
   const opponentCount: Record<string, Record<string, number>> = {};
   const sitsCount: Record<string, number> = {};
+  const playsCount: Record<string, number> = {};
 
   pool.forEach(p => {
     partnerCount[p.id] = {};
     opponentCount[p.id] = {};
     sitsCount[p.id] = 0;
+    playsCount[p.id] = 0;
   });
 
   existingRounds.forEach(r => {
@@ -140,6 +160,10 @@ export function generateSocialRound(
     r.matches.forEach(m => {
       const [p1, p2] = m.team1;
       const [p3, p4] = m.team2;
+
+      [p1, p2, p3, p4].forEach(id => {
+        if (playsCount[id] !== undefined) playsCount[id]++;
+      });
 
       if (partnerCount[p1]) partnerCount[p1][p2] = (partnerCount[p1][p2] || 0) + 1;
       if (partnerCount[p2]) partnerCount[p2][p1] = (partnerCount[p2][p1] || 0) + 1;
@@ -155,19 +179,27 @@ export function generateSocialRound(
     });
   });
 
+  const activeCount = pool.length;
+  const forceFullPlay = isPlayPercentageOverridden(activeCount);
+  const playRate = (player: Player) =>
+    forceFullPlay ? 1 : clampPlayPercentage(player.playPercentage) / 100;
+  const roundsScheduled = existingRounds.filter(r => r.matches.length > 0).length;
+  const roundIndex = roundsScheduled + 1;
+  const playDeficit = (player: Player) =>
+    playRate(player) * roundIndex - (playsCount[player.id] || 0);
+
   const randomOrder = new Map(pool.map(player => [player.id, Math.random()]));
-  const bySitCount = (a: Player, b: Player) => {
+  const orderedPool = [...pool].sort((a, b) => {
+    // Full-play players who sat out last round should not sit out again when possible.
+    const aReturningFull = playRate(a) >= 1 && lastRoundSittingOut.has(a.id) ? 1 : 0;
+    const bReturningFull = playRate(b) >= 1 && lastRoundSittingOut.has(b.id) ? 1 : 0;
+    if (aReturningFull !== bReturningFull) return bReturningFull - aReturningFull;
+    const deficitDiff = playDeficit(b) - playDeficit(a);
+    if (Math.abs(deficitDiff) > 1e-9) return deficitDiff;
     const sitDiff = (sitsCount[b.id] || 0) - (sitsCount[a.id] || 0);
     if (sitDiff !== 0) return sitDiff;
     return randomOrder.get(a.id)! - randomOrder.get(b.id)!;
-  };
-  const returningSitters = pool
-    .filter(player => satOutLastRound.has(player.id))
-    .sort(bySitCount);
-  const otherPlayers = pool
-    .filter(player => !satOutLastRound.has(player.id))
-    .sort(bySitCount);
-  const orderedPool = [...returningSitters, ...otherPlayers];
+  });
 
   const playingCount = Math.floor(Math.min(pool.length, neededPlayers) / 4) * 4;
   const selectedPlayers = orderedPool.slice(0, playingCount);

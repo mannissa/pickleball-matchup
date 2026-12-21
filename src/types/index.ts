@@ -2,6 +2,7 @@ export interface Player {
   id: string;
   name: string;
   active: boolean; // whether available to be scheduled in the next round
+  playPercentage?: number; // desired share of games played (1-100, default 100)
   createdAt: number;
 }
 
