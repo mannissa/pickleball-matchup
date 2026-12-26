@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Sun, Volume2, VolumeX, Plus, Trash2, Check, X, RefreshCw, SkipForward, Undo2, ChevronDown } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Play, Trophy, Users, History as HistoryIcon, Settings as SettingsIcon, Plus, Trash2, Check, X, RefreshCw, SkipForward, Undo2, ChevronDown } from 'lucide-react';
 import type {
   Player,
   Match,
@@ -22,6 +22,8 @@ import {
 } from '../utils/rotations';
 import { playSound } from '../utils/storage';
 import { buildSessionMatchupDebug } from '../utils/matchupDebug';
+import { parseSpokenManualMatch, parseSpokenMatchScore } from '../utils/voiceInput';
+import { VoiceInputButton } from './VoiceInputButton';
 
 interface AppProps {
   players: Player[];
@@ -369,6 +371,11 @@ export function AppContent({
   const [showMatchDebug, setShowMatchDebug] = useState(false);
   const [showForceReloadConfirm, setShowForceReloadConfirm] = useState(false);
   const [forceReloadStatus, setForceReloadStatus] = useState<'idle' | 'pending' | 'success' | 'error'>('idle');
+  const [voiceNotice, setVoiceNotice] = useState<{
+    kind: 'listening' | 'success' | 'error';
+    message: string;
+  } | null>(null);
+  const voiceNoticeTimeoutRef = useRef<number | null>(null);
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
   const [playerToDeleteId, setPlayerToDeleteId] = useState<string | null>(null);
   const [finishedSession, setFinishedSession] = useState<SessionState | null>(null);
@@ -387,6 +394,40 @@ export function AppContent({
     setTargetScoreInput(11);
     setShowNewSessionModal(true);
   };
+
+  const showVoiceNotice = (
+    kind: 'listening' | 'success' | 'error',
+    message: string,
+    autoDismiss = true
+  ) => {
+    if (voiceNoticeTimeoutRef.current !== null) {
+      window.clearTimeout(voiceNoticeTimeoutRef.current);
+      voiceNoticeTimeoutRef.current = null;
+    }
+    setVoiceNotice({ kind, message });
+    if (autoDismiss) {
+      voiceNoticeTimeoutRef.current = window.setTimeout(() => {
+        voiceNoticeTimeoutRef.current = null;
+        setVoiceNotice(current =>
+          current?.kind === kind && current.message === message ? null : current
+        );
+      }, 4500);
+    }
+  };
+
+  const handleVoiceEnd = () => {
+    setVoiceNotice(current => (current?.kind === 'listening' ? null : current));
+  };
+
+  useEffect(
+    () => () => {
+      if (voiceNoticeTimeoutRef.current !== null) {
+        window.clearTimeout(voiceNoticeTimeoutRef.current);
+        voiceNoticeTimeoutRef.current = null;
+      }
+    },
+    []
+  );
 
   // Add single player
   const handleAddPlayer = (e: React.FormEvent) => {
@@ -825,20 +866,24 @@ export function AppContent({
   };
 
   // Direct score input update (blank = TBD)
-  const handleScoreChange = (roundId: string, matchId: string, teamNum: 1 | 2, value: string) => {
+  const updateMatchScore = (
+    roundId: string,
+    matchId: string,
+    resolveScores: (current: {
+      team1Score?: number;
+      team2Score?: number;
+    }) => { team1Score?: number; team2Score?: number }
+  ) => {
     if (!activeSession) return;
-    let score: number | undefined;
-    if (value !== '') {
-      const parsed = Math.floor(Number(value));
-      score = Number.isFinite(parsed) ? Math.max(0, Math.min(99, parsed)) : undefined;
-    }
     const updatedRounds = activeSession.rounds.map(r => {
       if (r.id !== roundId) return r;
       const matches = r.matches.map(m => {
-        if (m.id !== matchId) return m;
+        if (m.id !== matchId || isMatchSkipped(m)) return m;
         const currentScore = m.score || { team1Score: undefined, team2Score: undefined, completed: false };
-        const t1 = teamNum === 1 ? score : currentScore.team1Score;
-        const t2 = teamNum === 2 ? score : currentScore.team2Score;
+        const { team1Score: t1, team2Score: t2 } = resolveScores({
+          team1Score: currentScore.team1Score,
+          team2Score: currentScore.team2Score,
+        });
         const completed = t1 !== undefined && t2 !== undefined && !(t1 === 0 && t2 === 0);
         return {
           ...m,
@@ -851,6 +896,38 @@ export function AppContent({
     const updatedSession = { ...activeSession, rounds: updatedRounds };
     setActiveSession(updatedSession);
     setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
+  };
+
+  const handleScoreChange = (roundId: string, matchId: string, teamNum: 1 | 2, value: string) => {
+    let score: number | undefined;
+    if (value !== '') {
+      const parsed = Math.floor(Number(value));
+      score = Number.isFinite(parsed) ? Math.max(0, Math.min(99, parsed)) : undefined;
+    }
+    updateMatchScore(roundId, matchId, current => ({
+      team1Score: teamNum === 1 ? score : current.team1Score,
+      team2Score: teamNum === 2 ? score : current.team2Score,
+    }));
+  };
+
+  const handleVoiceMatchScore = (
+    roundId: string,
+    matchId: string,
+    transcript: string,
+    team1Names: [string, string],
+    team2Names: [string, string]
+  ) => {
+    const parsed = parseSpokenMatchScore(transcript, team1Names, team2Names);
+    if (!parsed) {
+      showVoiceNotice(
+        'error',
+        `Could not read a score from "${transcript}". Try "11 to 9", "${team1Names[0]} and ${team1Names[1]} 11, ${team2Names[0]} and ${team2Names[1]} 9", or "11-9 ${team1Names[0]}".`
+      );
+      return;
+    }
+    const [team1Score, team2Score] = parsed;
+    updateMatchScore(roundId, matchId, () => ({ team1Score, team2Score }));
+    showVoiceNotice('success', `Score set: ${team1Score}–${team2Score}`);
   };
 
   const handleGenerateTestScores = () => {
@@ -1011,6 +1088,38 @@ export function AppContent({
   const activePlayersSorted = [...activePlayersList].sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
   );
+  const manualVoiceExample =
+    activePlayersSorted.length >= 4
+      ? `${activePlayersSorted[0].name} and ${activePlayersSorted[1].name} versus ${activePlayersSorted[2].name} and ${activePlayersSorted[3].name}`
+      : '';
+
+  const handleManualVoiceTranscript = (transcript: string) => {
+    const names = parseSpokenManualMatch(
+      transcript,
+      activePlayersSorted.map(player => player.name)
+    );
+    if (!names) {
+      const message = `Could not find four different active players in "${transcript}". Say "${manualVoiceExample || 'Alice and Bob versus Cara and Drew'}".`;
+      setManualMatchError(message);
+      showVoiceNotice('error', message);
+      return;
+    }
+    const ids = names.map(
+      name => activePlayersSorted.find(player => player.name === name)?.id ?? ''
+    );
+    if (ids.some(id => !id)) {
+      const message = 'Could not match those spoken players to the active roster.';
+      setManualMatchError(message);
+      showVoiceNotice('error', message);
+      return;
+    }
+    setManualPlayerIds([ids[0], ids[1], ids[2], ids[3]]);
+    setManualMatchError('');
+    showVoiceNotice(
+      'success',
+      `Players set: ${names[0]} & ${names[1]} vs ${names[2]} & ${names[3]}`
+    );
+  };
   const scheduleNeedsRegeneration = Boolean(
     activeSession?.lastGeneratedConfig &&
     !scheduleConfigurationsMatch(
@@ -1183,6 +1292,14 @@ export function AppContent({
     const t2s = match.score?.team2Score;
     const isSkipped = isMatchSkipped(match);
     const isComplete = isMatchCompleted(match);
+    const team1Names: [string, string] = [
+      getPlayerName(match.team1[0]),
+      getPlayerName(match.team1[1]),
+    ];
+    const team2Names: [string, string] = [
+      getPlayerName(match.team2[0]),
+      getPlayerName(match.team2[1]),
+    ];
 
     const renderScoreInput = (teamNum: 1 | 2, score: number | undefined) => (
       <ScoreInput
@@ -1236,6 +1353,30 @@ export function AppContent({
                 </span>
               )
             )}
+            {!isSkipped && (
+              <VoiceInputButton
+                ariaLabel="Voice input for match score"
+                title={`Voice score (say "11 to 9", "${team1Names[0]} and ${team1Names[1]} 11, ${team2Names[0]} and ${team2Names[1]} 9", or "11-9 ${team1Names[0]}")`}
+                onStart={() =>
+                  showVoiceNotice(
+                    'listening',
+                    `Listening — try "11-9 ${team1Names[0]}" or "${team1Names[0]} and ${team1Names[1]} 11, ${team2Names[0]} and ${team2Names[1]} 9".`,
+                    false
+                  )
+                }
+                onEnd={handleVoiceEnd}
+                onError={message => showVoiceNotice('error', message)}
+                onTranscript={transcript =>
+                  handleVoiceMatchScore(
+                    round.id,
+                    match.id,
+                    transcript,
+                    team1Names,
+                    team2Names
+                  )
+                }
+              />
+            )}
             <button
               type="button"
               onClick={() => handleToggleSkipMatch(round.id, match.id)}
@@ -1281,7 +1422,7 @@ export function AppContent({
     <div className={`min-h-screen flex flex-col ${settings.sunlightMode ? 'sunlight-mode' : 'bg-slate-100 text-slate-900'}`}>
       {/* Top Header */}
       <header className="bg-emerald-800 text-white shadow-md sticky top-0 z-30">
-        <div className="max-w-4xl mx-auto px-3 py-2 flex items-center justify-between">
+        <div className="max-w-4xl mx-auto px-3 py-2 flex items-center">
           <div className="flex items-center space-x-2">
             <div className="w-9 h-9 rounded-full bg-lime-400 flex items-center justify-center shadow">
               <img src="/pickleball-mascot.svg" alt="" className="w-full h-full object-contain" />
@@ -1290,33 +1431,6 @@ export function AppContent({
               <h1 className="text-lg font-bold tracking-tight leading-none">PicklePro Matchup</h1>
               <p className="text-xs text-emerald-200">Doubles Rotation & Matchup Engine</p>
             </div>
-          </div>
-
-          <div className="flex items-center space-x-2">
-            <button
-              onClick={() => {
-                const next = !settings.sunlightMode;
-                setSettings(s => ({ ...s, sunlightMode: next }));
-              }}
-              className={`p-2 rounded-lg text-xs font-semibold flex items-center space-x-1 ${
-                settings.sunlightMode ? 'bg-amber-300 text-slate-950 font-bold' : 'bg-emerald-700/80 hover:bg-emerald-700 text-emerald-100'
-              }`}
-              title="Toggle Outdoor Sunlight Contrast Mode"
-            >
-              <Sun className="w-4 h-4" />
-              <span className="hidden sm:inline">Sunlight</span>
-            </button>
-
-            <button
-              onClick={() => {
-                const next = !settings.soundEnabled;
-                setSettings(s => ({ ...s, soundEnabled: next }));
-              }}
-              className="p-2 rounded-lg bg-emerald-700/80 hover:bg-emerald-700 text-emerald-100"
-              title="Toggle Audio Cues"
-            >
-              {settings.soundEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
-            </button>
           </div>
         </div>
       </header>
@@ -2488,6 +2602,34 @@ export function AppContent({
               </p>
             ) : (
               <>
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3 flex items-center justify-between gap-3">
+                  <div>
+                    <p className="text-xs font-bold text-slate-900">Voice pick players</p>
+                    <p className="text-[11px] text-slate-600">
+                      Say &ldquo;{manualVoiceExample}&rdquo;.
+                    </p>
+                  </div>
+                  <VoiceInputButton
+                    label="Speak"
+                    ariaLabel="Voice select four players"
+                    title='Say "Alice and Bob versus Cara and Drew"'
+                    onStart={() => {
+                      setManualMatchError('');
+                      showVoiceNotice(
+                        'listening',
+                        `Listening for four players — e.g. "${manualVoiceExample}".`,
+                        false
+                      );
+                    }}
+                    onEnd={handleVoiceEnd}
+                    onError={message => {
+                      setManualMatchError(message);
+                      showVoiceNotice('error', message);
+                    }}
+                    onTranscript={handleManualVoiceTranscript}
+                  />
+                </div>
+
                 <div className="space-y-2">
                   {[1, 2].map(team => (
                     <div key={team} className="space-y-1.5">
@@ -2848,6 +2990,34 @@ export function AppContent({
               </div>
             </form>
           </div>
+        </div>
+      )}
+
+      {voiceNotice && (
+        <div
+          role={voiceNotice.kind === 'error' ? 'alert' : 'status'}
+          className={`fixed bottom-20 left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-1.5rem)] max-w-sm rounded-xl px-3.5 py-2.5 text-xs font-semibold shadow-xl border flex items-center gap-2 ${
+            voiceNotice.kind === 'error'
+              ? 'bg-rose-700 text-white border-rose-800'
+              : voiceNotice.kind === 'success'
+                ? 'bg-emerald-700 text-white border-emerald-800'
+                : 'bg-slate-900 text-white border-slate-700'
+          }`}
+        >
+          {voiceNotice.kind === 'listening' && (
+            <span className="w-2 h-2 rounded-full bg-rose-400 animate-pulse shrink-0" />
+          )}
+          <span className="flex-1">{voiceNotice.message}</span>
+          {voiceNotice.kind !== 'listening' && (
+            <button
+              type="button"
+              onClick={() => setVoiceNotice(null)}
+              aria-label="Dismiss voice message"
+              className="p-0.5 rounded-lg text-white/80 hover:bg-white/20 hover:text-white"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
