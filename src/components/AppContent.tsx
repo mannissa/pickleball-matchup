@@ -2080,16 +2080,16 @@ export function AppContent({
 
               <div className="flex items-center justify-between py-3">
                 <div>
-                  <h4 className="font-bold text-slate-900 text-sm">Debug Mode</h4>
+                  <h4 className="font-bold text-slate-900 text-sm">Developer Tools</h4>
                   <p className="text-xs text-slate-500">
-                    Enable tools for generating test scores in an active session
+                    Enable test-score generation, matchup diagnostics, and device reset controls
                   </p>
                 </div>
                 <button
                   type="button"
                   role="switch"
                   aria-checked={settings.debugMode}
-                  aria-label="Debug Mode"
+                  aria-label="Developer Tools"
                   onClick={() => {
                     const debugMode = !settings.debugMode;
                     setSettings(current => ({ ...current, debugMode }));
@@ -2104,83 +2104,94 @@ export function AppContent({
               </div>
             </div>
 
-            <div className="bg-white rounded-2xl shadow-sm border border-rose-200 p-5 space-y-3">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Kick Everyone Out</h2>
-                <p className="text-xs text-slate-500">
-                  Force every connected tab and device to clear its local app data and reload the latest
-                  cloud state. Stale devices will no longer be able to overwrite shared data.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setForceReloadStatus('idle');
-                  setShowForceReloadConfirm(true);
-                }}
-                disabled={!cloudSyncReady || forceReloadStatus === 'pending'}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
-              >
-                <RefreshCw className={`w-4 h-4 ${forceReloadStatus === 'pending' ? 'animate-spin' : ''}`} />
-                <span>{forceReloadStatus === 'pending' ? 'Kicking Everyone Out...' : 'Kick Everyone Out'}</span>
-              </button>
-              {!cloudSyncReady && (
-                <p className="text-xs text-slate-500">Cloud sync is not connected.</p>
-              )}
-              {forceReloadStatus === 'success' && (
-                <p role="status" className="text-xs font-semibold text-emerald-700">
-                  All connected devices will clear local app data and reload the cloud state within a few seconds.
-                </p>
-              )}
-              {forceReloadStatus === 'error' && (
-                <p role="alert" className="text-xs font-semibold text-rose-700">
-                  Could not reach cloud sync. No devices were kicked.
-                </p>
-              )}
-            </div>
-
             {settings.debugMode && (
-              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-bold text-slate-900">Matchup Algorithm Debug</h3>
-                    <p className="text-xs text-slate-500">Match order, skip status, scheduling state, and future matchup adjustments</p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowMatchDebug(show => !show)}
-                    aria-expanded={showMatchDebug}
-                    aria-controls="matchup-debug-dump"
-                    className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
-                  >
-                    {showMatchDebug ? 'Show Less' : 'Show More'}
-                  </button>
-                </div>
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-slate-100 pt-3">
+              <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-4">
+                <div>
+                  <h2 className="text-lg font-bold text-slate-900">Developer Tools</h2>
                   <p className="text-xs text-slate-500">
-                    {activeSession
-                      ? 'Generate random final scores for up to 5 upcoming matches.'
-                      : 'Start an active session to generate test scores.'}
+                    Test scores, matchup diagnostics, and device reset controls
                   </p>
-                  <button
-                    type="button"
-                    onClick={handleGenerateTestScores}
-                    disabled={!activeSession || upcomingMatches.length === 0}
-                    className="px-3 py-2 bg-amber-100 hover:bg-amber-200 disabled:opacity-40 text-amber-900 rounded-xl text-xs font-bold transition"
-                  >
-                    Generate Test Scores
-                  </button>
                 </div>
-                {showMatchDebug && (
-                  <textarea
-                    id="matchup-debug-dump"
-                    readOnly
-                    value={matchupDebugDump}
-                    rows={16}
-                    className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                    aria-label="Matchup algorithm debug dump"
-                  />
-                )}
+
+                <div className="border-t border-slate-100 pt-3 space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <h3 className="font-bold text-slate-900 text-sm">Matchup Algorithm Debug</h3>
+                      <p className="text-xs text-slate-500">Match order, skip status, scheduling state, and future matchup adjustments</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowMatchDebug(show => !show)}
+                      aria-expanded={showMatchDebug}
+                      aria-controls="matchup-debug-dump"
+                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition"
+                    >
+                      {showMatchDebug ? 'Show Less' : 'Show More'}
+                    </button>
+                  </div>
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <p className="text-xs text-slate-500">
+                      {activeSession
+                        ? 'Generate random final scores for up to 5 upcoming matches.'
+                        : 'Start an active session to generate test scores.'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleGenerateTestScores}
+                      disabled={!activeSession || upcomingMatches.length === 0}
+                      className="px-3 py-2 bg-amber-100 hover:bg-amber-200 disabled:opacity-40 text-amber-900 rounded-xl text-xs font-bold transition"
+                    >
+                      Generate Test Scores
+                    </button>
+                  </div>
+                  {showMatchDebug && (
+                    <textarea
+                      id="matchup-debug-dump"
+                      readOnly
+                      value={matchupDebugDump}
+                      rows={16}
+                      className="w-full rounded-xl border border-slate-300 bg-slate-50 p-3 font-mono text-xs text-slate-700 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                      aria-label="Matchup algorithm debug dump"
+                    />
+                  )}
+                </div>
+
+                <div className="border-t border-slate-100 pt-3">
+                  <div className="rounded-xl border border-rose-200 bg-rose-50/40 p-3 space-y-3">
+                    <div>
+                      <h3 className="font-bold text-slate-900 text-sm">Kick Everyone Out</h3>
+                      <p className="text-xs text-slate-500">
+                        Force every connected tab and device to clear its local app data and reload the latest
+                        cloud state. Stale devices will no longer be able to overwrite shared data.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setForceReloadStatus('idle');
+                        setShowForceReloadConfirm(true);
+                      }}
+                      disabled={!cloudSyncReady || forceReloadStatus === 'pending'}
+                      className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
+                    >
+                      <RefreshCw className={`w-4 h-4 ${forceReloadStatus === 'pending' ? 'animate-spin' : ''}`} />
+                      <span>{forceReloadStatus === 'pending' ? 'Kicking Everyone Out...' : 'Kick Everyone Out'}</span>
+                    </button>
+                    {!cloudSyncReady && (
+                      <p className="text-xs text-slate-500">Cloud sync is not connected.</p>
+                    )}
+                    {forceReloadStatus === 'success' && (
+                      <p role="status" className="text-xs font-semibold text-emerald-700">
+                        All connected devices will clear local app data and reload the cloud state within a few seconds.
+                      </p>
+                    )}
+                    {forceReloadStatus === 'error' && (
+                      <p role="alert" className="text-xs font-semibold text-rose-700">
+                        Could not reach cloud sync. No devices were kicked.
+                      </p>
+                    )}
+                  </div>
+                </div>
               </div>
             )}
           </div>
