@@ -22,7 +22,7 @@ Single-page, mobile-first pickleball doubles organizer (React 19 + TypeScript 6 
 ## Architecture
 
 - `src/main.tsx` → `src/App.tsx` → `src/components/AppContent.tsx`.
-- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession` and persists each via `useEffect` to `localStorage`. On initial load, `activeSession` only selects an unfinished session (completed sessions stay in History).
+- `App.tsx` owns `players`, `settings`, `sessions`, `activeSession` (plus the cloud `syncEpoch`) and persists each via `useEffect` to `localStorage`. On initial load, `activeSession` only selects an unfinished session (completed sessions stay in History). A higher remote `syncEpoch` makes the client clear local app data and adopt the cloud snapshot; Settings exposes **Kick Everyone Out** (`forceReloadAllDevices`) which pushes `syncEpoch + 1`. `api/store.ts` rejects PUTs that omit or lag an existing positive `syncEpoch`.
 - `AppContent.tsx` (~1000 lines) is a single component holding all tabs (session, players, standings, history, settings), modals, and handlers. UI and business logic changes often touch this one file.
 - `src/utils/rotations.ts` holds pure scheduling/stats logic:
   - `Match.manual` marks matches inserted through the Matches tab's Manual Match modal. Inserting without regeneration shifts later round numbers and session scheduling-window pointers; inserting with regeneration keeps completed/skipped history plus the manual round, logs a `ScheduleRegeneration`, and refills the upcoming queue to 5 using current configuration.

@@ -44,6 +44,7 @@ Other projects can call this same API with unique path prefixes, or copy `api/st
 - The stored JSON is pretty-printed with two-space indentation so it remains human-readable in GitHub; it is the single synced data file.
 - On load: fetch remote JSON with no-store, merge sessions by `id` (keeps the more progressed version), deduplicate player names case-insensitively while remapping match references, and apply player-name/session tombstones so removed data does not reappear. Poll remote every 5 seconds and on window focus/visibility/online so other devices stay in sync; only local changes trigger pushes.
 - On local changes: debounced `PUT` (800ms) to the store.
+- `syncEpoch` is a monotonic reset counter stored in the JSON and in `localStorage` (`pb_sync_epoch_v1`). Settings → **Kick Everyone Out** pushes `syncEpoch + 1`; clients polling the store clear all `pb_*` local app data and adopt the cloud snapshot when they see a newer epoch. The API rejects PUTs whose `syncEpoch` is missing/older than the existing positive epoch (`409`), so old open clients cannot overwrite state after a reset.
 - GET responses are sent with `Cache-Control: no-store` and fetch uses `cache: 'no-store'` with a cache-busting query param.
 - If the API is unavailable/unconfigured (e.g. local `vite`), the app continues using `localStorage` only.
 - Each sync writes the JSON file as a GitHub commit, so history is available via git or `?history=1`.

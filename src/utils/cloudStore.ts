@@ -2,6 +2,7 @@ import type { AppSettings, Player, SessionState } from '../types';
 import { isMatchCompleted } from './rotations';
 
 export interface AppSnapshot {
+  syncEpoch: number;
   players: Player[];
   archivedPlayers: Player[];
   settings: AppSettings;
@@ -11,6 +12,7 @@ export interface AppSnapshot {
 }
 
 interface CloudDocument {
+  syncEpoch?: unknown;
   players?: unknown;
   archivedPlayers?: unknown;
   settings?: unknown;
@@ -66,9 +68,14 @@ export async function fetchCloudSnapshot(): Promise<{
     if (!Array.isArray(doc.players) || !Array.isArray(doc.sessions) || !doc.settings) {
       return { available: true, snapshot: null };
     }
+    const rawSyncEpoch = doc.syncEpoch;
     return {
       available: true,
       snapshot: {
+        syncEpoch:
+          typeof rawSyncEpoch === 'number' && Number.isFinite(rawSyncEpoch) && rawSyncEpoch > 0
+            ? Math.floor(rawSyncEpoch)
+            : 0,
         players: doc.players as Player[],
         archivedPlayers: Array.isArray(doc.archivedPlayers)
           ? doc.archivedPlayers as Player[]
@@ -88,13 +95,14 @@ export async function fetchCloudSnapshot(): Promise<{
   }
 }
 
-export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
-  if (!CLOUD_SYNC_ENABLED) return;
+export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<boolean> {
+  if (!CLOUD_SYNC_ENABLED) return false;
   try {
     const content = `${JSON.stringify(
       {
         version: 1,
         updatedAt: Date.now(),
+        syncEpoch: snapshot.syncEpoch,
         players: snapshot.players,
         archivedPlayers: snapshot.archivedPlayers,
         settings: snapshot.settings,
@@ -117,9 +125,12 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<void> {
     });
     if (!response.ok) {
       console.warn('Cloud sync failed', response.status);
+      return false;
     }
+    return true;
   } catch (error) {
     console.warn('Cloud sync failed', error);
+    return false;
   }
 }
 
@@ -298,6 +309,7 @@ export function mergeSnapshots(
   const sessions = [...sessionsById.values()].sort((a, b) => b.createdAt - a.createdAt);
 
   return {
+    syncEpoch: Math.max(local.syncEpoch, remote.syncEpoch),
     players,
     archivedPlayers,
     settings: local.settings,

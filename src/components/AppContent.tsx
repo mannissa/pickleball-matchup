@@ -36,6 +36,8 @@ interface AppProps {
   setDeletedPlayerNames: React.Dispatch<React.SetStateAction<string[]>>;
   activeSession: SessionState | null;
   setActiveSession: React.Dispatch<React.SetStateAction<SessionState | null>>;
+  cloudSyncReady: boolean;
+  forceReloadAllDevices: () => Promise<boolean>;
 }
 
 function normalizePlayerName(name: string): string {
@@ -326,6 +328,8 @@ export function AppContent({
   setDeletedPlayerNames,
   activeSession,
   setActiveSession,
+  cloudSyncReady,
+  forceReloadAllDevices,
 }: AppProps) {
   const [activeTab, setActiveTab] = useState<'session' | 'players' | 'standings' | 'history' | 'settings'>(
     activeSession ? 'session' : 'players'
@@ -363,6 +367,8 @@ export function AppContent({
   const [manualMatchError, setManualMatchError] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [showMatchDebug, setShowMatchDebug] = useState(false);
+  const [showForceReloadConfirm, setShowForceReloadConfirm] = useState(false);
+  const [forceReloadStatus, setForceReloadStatus] = useState<'idle' | 'pending' | 'success' | 'error'>('idle');
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
   const [playerToDeleteId, setPlayerToDeleteId] = useState<string | null>(null);
   const [finishedSession, setFinishedSession] = useState<SessionState | null>(null);
@@ -723,6 +729,14 @@ export function AppContent({
     setManualMatchError('');
     setActiveTab('session');
     playSound('success', settings.soundEnabled);
+  };
+
+  const handleForceReloadAllDevices = async () => {
+    setForceReloadStatus('pending');
+    const ok = await forceReloadAllDevices();
+    setForceReloadStatus(ok ? 'success' : 'error');
+    setShowForceReloadConfirm(false);
+    if (ok) playSound('success', settings.soundEnabled);
   };
 
   const handleShowMoreUpcoming = () => {
@@ -2090,6 +2104,41 @@ export function AppContent({
               </div>
             </div>
 
+            <div className="bg-white rounded-2xl shadow-sm border border-rose-200 p-5 space-y-3">
+              <div>
+                <h2 className="text-lg font-bold text-slate-900">Kick Everyone Out</h2>
+                <p className="text-xs text-slate-500">
+                  Force every connected tab and device to clear its local app data and reload the latest
+                  cloud state. Stale devices will no longer be able to overwrite shared data.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setForceReloadStatus('idle');
+                  setShowForceReloadConfirm(true);
+                }}
+                disabled={!cloudSyncReady || forceReloadStatus === 'pending'}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
+              >
+                <RefreshCw className={`w-4 h-4 ${forceReloadStatus === 'pending' ? 'animate-spin' : ''}`} />
+                <span>{forceReloadStatus === 'pending' ? 'Kicking Everyone Out...' : 'Kick Everyone Out'}</span>
+              </button>
+              {!cloudSyncReady && (
+                <p className="text-xs text-slate-500">Cloud sync is not connected.</p>
+              )}
+              {forceReloadStatus === 'success' && (
+                <p role="status" className="text-xs font-semibold text-emerald-700">
+                  All connected devices will clear local app data and reload the cloud state within a few seconds.
+                </p>
+              )}
+              {forceReloadStatus === 'error' && (
+                <p role="alert" className="text-xs font-semibold text-rose-700">
+                  Could not reach cloud sync. No devices were kicked.
+                </p>
+              )}
+            </div>
+
             {settings.debugMode && (
               <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-4 space-y-3">
                 <div className="flex items-center justify-between gap-3">
@@ -2565,6 +2614,64 @@ export function AppContent({
                 className="flex-1 px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
               >
                 Regenerate
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: CONFIRM KICK EVERYONE OUT */}
+      {showForceReloadConfirm && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-50 flex items-center justify-center p-3 backdrop-blur-xs"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="force-reload-title"
+        >
+          <div className="bg-white rounded-2xl max-w-sm w-full p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-start gap-3">
+              <div>
+                <h3 id="force-reload-title" className="text-lg font-bold text-slate-900">
+                  Kick Everyone Out?
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  Every connected device and tab will clear its local app data and reload the latest
+                  cloud state. Any unsaved local-only changes on those devices will be lost.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowForceReloadConfirm(false)}
+                disabled={forceReloadStatus === 'pending'}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600 disabled:opacity-40"
+                aria-label="Cancel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {forceReloadStatus === 'error' && (
+              <p role="alert" className="text-xs font-semibold text-rose-700">
+                Could not reach cloud sync. No devices were kicked.
+              </p>
+            )}
+
+            <div className="flex space-x-3">
+              <button
+                type="button"
+                onClick={() => setShowForceReloadConfirm(false)}
+                disabled={forceReloadStatus === 'pending'}
+                className="flex-1 px-4 py-2.5 bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 font-semibold rounded-xl transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleForceReloadAllDevices()}
+                disabled={forceReloadStatus === 'pending'}
+                className="flex-1 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 disabled:opacity-40 text-white font-semibold rounded-xl shadow transition"
+              >
+                {forceReloadStatus === 'pending' ? 'Kicking...' : 'Kick Everyone Out'}
               </button>
             </div>
           </div>

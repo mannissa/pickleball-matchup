@@ -114,10 +114,10 @@ function contentsUrl(config: GitHubConfig, path: string): string {
   return `https://api.github.com/repos/${encodeURIComponent(config.owner)}/${encodeURIComponent(config.repo)}/contents/${encodedPath}`;
 }
 
-async function getExistingSha(
+async function getExistingFile(
   config: GitHubConfig,
   path: string
-): Promise<{ status: number; sha?: string; error?: string }> {
+): Promise<{ status: number; sha?: string; content?: string; error?: string }> {
   const response = await fetch(
     `${contentsUrl(config, path)}?ref=${encodeURIComponent(config.branch)}`,
     { headers: githubHeaders(config.token) }
@@ -131,7 +131,26 @@ async function getExistingSha(
   if (Array.isArray(data)) {
     return { status: 400, error: 'Path is a directory; specify a file path' };
   }
-  return { status: 200, sha: data.sha };
+  return {
+    status: 200,
+    sha: data.sha,
+    content: data.content
+      ? Buffer.from(data.content.replace(/\n/g, ''), 'base64').toString('utf8')
+      : '',
+  };
+}
+
+function readSyncEpoch(content: string | undefined): number | null {
+  if (!content) return null;
+  try {
+    const parsed: unknown = JSON.parse(content);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const epoch = (parsed as { syncEpoch?: unknown }).syncEpoch;
+    if (typeof epoch !== 'number' || !Number.isFinite(epoch) || epoch <= 0) return null;
+    return Math.floor(epoch);
+  } catch {
+    return null;
+  }
 }
 
 export default async function handler(req: ApiRequest, res: ApiResponse) {
@@ -245,10 +264,21 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           : `Update ${path}`;
 
       for (let attempt = 0; attempt < 3; attempt++) {
-        const existing = await getExistingSha(config, path);
+        const existing = await getExistingFile(config, path);
         if (existing.status !== 404 && existing.status !== 200) {
           res.status(existing.status).json({ error: existing.error || 'Failed to read existing file' });
           return;
+        }
+
+        const existingEpoch = readSyncEpoch(existing.content);
+        if (existingEpoch !== null) {
+          const incomingEpoch = readSyncEpoch(content);
+          if (incomingEpoch === null || incomingEpoch < existingEpoch) {
+            res.status(409).json({
+              error: `Stale client rejected: syncEpoch ${incomingEpoch ?? 'missing'} is older than ${existingEpoch}`,
+            });
+            return;
+          }
         }
 
         const body: Record<string, unknown> = {
@@ -304,7 +334,7 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
           ? payload.message
           : `Delete ${path}`;
 
-      const existing = await getExistingSha(config, path);
+      const existing = await getExistingFile(config, path);
       if (existing.status === 404) {
         res.status(404).json({ error: 'Not found', path });
         return;

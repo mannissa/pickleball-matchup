@@ -1,18 +1,21 @@
 import { useState, useEffect, useRef } from 'react';
 import type { Player, AppSettings, SessionState } from './types';
 import {
+  clearLocalAppData,
   loadDeletedSessionIds,
   loadDeletedPlayerNames,
   loadPlayers,
   loadArchivedPlayers,
   loadSessions,
   loadSettings,
+  loadSyncEpoch,
   saveDeletedSessionIds,
   saveDeletedPlayerNames,
   savePlayers,
   saveArchivedPlayers,
   saveSessions,
   saveSettings,
+  saveSyncEpoch,
 } from './utils/storage';
 import {
   fetchCloudSnapshot,
@@ -49,6 +52,7 @@ export function App() {
     const sessions = loadSessions();
     const loadedPlayers = withoutLegacyRemovedPlayers(loadPlayers());
     const snapshot: AppSnapshot = {
+      syncEpoch: loadSyncEpoch(),
       players: findActiveSession(sessions)
         ? loadedPlayers
         : loadedPlayers.map(player => ({ ...player, active: false })),
@@ -72,12 +76,14 @@ export function App() {
   const [deletedPlayerNames, setDeletedPlayerNames] = useState<string[]>(
     () => initialSnapshot.deletedPlayerNames
   );
+  const [syncEpoch, setSyncEpoch] = useState<number>(() => initialSnapshot.syncEpoch);
   const [activeSession, setActiveSession] = useState<SessionState | null>(() =>
     findActiveSession(initialSnapshot.sessions)
   );
   const [cloudSyncEnabled, setCloudSyncEnabled] = useState(false);
 
   const stateRef = useRef<AppSnapshot>({
+    syncEpoch,
     players,
     archivedPlayers,
     settings,
@@ -88,6 +94,7 @@ export function App() {
 
   useEffect(() => {
     stateRef.current = {
+      syncEpoch,
       players,
       archivedPlayers,
       settings,
@@ -95,7 +102,17 @@ export function App() {
       deletedSessionIds,
       deletedPlayerNames,
     };
-  }, [players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames]);
+  }, [syncEpoch, players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames]);
+
+  const persistSnapshotLocally = (snapshot: AppSnapshot) => {
+    savePlayers(snapshot.players);
+    saveArchivedPlayers(snapshot.archivedPlayers);
+    saveSettings(snapshot.settings);
+    saveSessions(snapshot.sessions);
+    saveDeletedSessionIds(snapshot.deletedSessionIds);
+    saveDeletedPlayerNames(snapshot.deletedPlayerNames);
+    saveSyncEpoch(snapshot.syncEpoch);
+  };
 
   const hadLocalPlayersRef = useRef(
     typeof localStorage !== 'undefined' && localStorage.getItem('pb_players_v1') !== null
@@ -111,6 +128,9 @@ export function App() {
 
     const applySnapshot = (merged: AppSnapshot) => {
       const current = stateRef.current;
+      if (merged.syncEpoch !== current.syncEpoch) {
+        setSyncEpoch(merged.syncEpoch);
+      }
       if (JSON.stringify(merged.players) !== JSON.stringify(current.players)) {
         setPlayers(merged.players);
       }
@@ -159,6 +179,16 @@ export function App() {
           lastSyncedJsonRef.current = localJson;
           await pushCloudSnapshot(local);
         }
+        return;
+      }
+
+      // A newer cloud sync epoch is a global reset: discard stale local data
+      // and adopt the cloud snapshot as the sole source of truth.
+      if (remote.syncEpoch > local.syncEpoch) {
+        clearLocalAppData();
+        persistSnapshotLocally(remote);
+        lastSyncedJsonRef.current = snapshotJson(remote);
+        applySnapshot(remote);
         return;
       }
 
@@ -259,10 +289,15 @@ export function App() {
     saveDeletedPlayerNames(deletedPlayerNames);
   }, [deletedPlayerNames]);
 
+  useEffect(() => {
+    saveSyncEpoch(syncEpoch);
+  }, [syncEpoch]);
+
   // Debounced push to GitHub-backed store when local state changes
   useEffect(() => {
     if (!cloudSyncEnabled) return;
     const snapshot: AppSnapshot = {
+      syncEpoch,
       players,
       archivedPlayers,
       settings,
@@ -277,7 +312,23 @@ export function App() {
       void pushCloudSnapshot(snapshot);
     }, 800);
     return () => clearTimeout(timer);
-  }, [players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames, cloudSyncEnabled]);
+  }, [syncEpoch, players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames, cloudSyncEnabled]);
+
+  const handleForceReloadAllDevices = async (): Promise<boolean> => {
+    const current = stateRef.current;
+    const nextSnapshot: AppSnapshot = {
+      ...current,
+      syncEpoch: current.syncEpoch + 1,
+    };
+    const pushed = await pushCloudSnapshot(nextSnapshot);
+    if (!pushed) return false;
+    lastSyncedJsonRef.current = snapshotJson(nextSnapshot);
+    stateRef.current = nextSnapshot;
+    clearLocalAppData();
+    persistSnapshotLocally(nextSnapshot);
+    setSyncEpoch(nextSnapshot.syncEpoch);
+    return true;
+  };
 
   return (
     <AppContent
@@ -293,6 +344,8 @@ export function App() {
       setDeletedPlayerNames={setDeletedPlayerNames}
       activeSession={activeSession}
       setActiveSession={setActiveSession}
+      cloudSyncReady={cloudSyncEnabled}
+      forceReloadAllDevices={handleForceReloadAllDevices}
     />
   );
 }

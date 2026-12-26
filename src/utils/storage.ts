@@ -9,6 +9,7 @@ const STORAGE_KEYS = {
   DELETED_PLAYER_NAMES: 'pb_deleted_player_names_v1',
   RESTORE_JASON_TOMBSTONE: 'pb_migration_restore_jason_tombstone_v1',
   ACTIVE_SESSION: 'pb_active_session_v1',
+  SYNC_EPOCH: 'pb_sync_epoch_v1',
 };
 
 export const DEFAULT_PLAYERS: Player[] = [
@@ -155,6 +156,41 @@ export function saveDeletedPlayerNames(names: string[]): void {
     localStorage.setItem(STORAGE_KEYS.DELETED_PLAYER_NAMES, JSON.stringify(names));
   } catch (e) {
     console.error('Failed to save deleted player names', e);
+  }
+}
+
+export function loadSyncEpoch(): number {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.SYNC_EPOCH);
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? Math.floor(parsed) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+export function saveSyncEpoch(epoch: number): void {
+  try {
+    localStorage.setItem(STORAGE_KEYS.SYNC_EPOCH, String(Math.max(0, Math.floor(epoch))));
+  } catch (e) {
+    console.error('Failed to save sync epoch to localStorage', e);
+  }
+}
+
+/**
+ * Remove every app-owned localStorage entry so the next state applied is
+ * treated as the sole source of truth (used when the cloud sync epoch advances).
+ */
+export function clearLocalAppData(): void {
+  try {
+    const keys: string[] = [];
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (key && key.startsWith('pb_')) keys.push(key);
+    }
+    keys.forEach(key => localStorage.removeItem(key));
+  } catch (e) {
+    console.error('Failed to clear local app data', e);
   }
 }
 
