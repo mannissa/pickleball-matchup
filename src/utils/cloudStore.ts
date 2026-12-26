@@ -1,4 +1,4 @@
-import type { AppSettings, Player, SessionState } from '../types';
+import type { AppSettings, Match, Player, Round, SessionState } from '../types';
 import { isMatchCompleted } from './rotations';
 
 export interface AppSnapshot {
@@ -9,6 +9,134 @@ export interface AppSnapshot {
   sessions: SessionState[];
   deletedSessionIds: string[];
   deletedPlayerNames: string[];
+}
+
+function formatMatchResult(
+  session: SessionState,
+  round: Round,
+  match: Match,
+  nameOf: (id: string) => string,
+  previousScore?: { team1Score?: number; team2Score?: number },
+  includeCurrentScore = true
+): string {
+  const team1 = `${nameOf(match.team1[0])} & ${nameOf(match.team1[1])}`;
+  const team2 = `${nameOf(match.team2[0])} & ${nameOf(match.team2[1])}`;
+  const scoreText = includeCurrentScore
+    ? ` ${match.score?.team1Score ?? 0}-${match.score?.team2Score ?? 0}`
+    : '';
+  const detail = `${session.name} | Round ${round.roundNumber} Court ${match.courtNumber} | ${team1} vs ${team2}${scoreText}`;
+  if (previousScore) {
+    const old1 = previousScore.team1Score ?? 0;
+    const old2 = previousScore.team2Score ?? 0;
+    return `${detail} (was ${old1}-${old2})`;
+  }
+  return detail;
+}
+
+/**
+ * Build a descriptive GitHub commit message focused on final/changed match
+ * results so a specific result commit is easy to identify and revert.
+ */
+export function buildSyncCommitMessage(
+  snapshot: AppSnapshot,
+  previous: AppSnapshot | null
+): string {
+  const timestamp = new Date().toISOString();
+  const fallback = `Update pickleball-matchup stats (${timestamp})`;
+  if (!previous) return fallback;
+
+  const nameById = new Map<string, string>();
+  const rememberNames = (players: Player[]) => {
+    players.forEach(player => nameById.set(player.id, player.name));
+  };
+  rememberNames(previous.players);
+  rememberNames(previous.archivedPlayers);
+  rememberNames(snapshot.players);
+  rememberNames(snapshot.archivedPlayers);
+  const nameOf = (id: string) => nameById.get(id) ?? 'Unknown';
+
+  const previousMatches = new Map<string, { round: Round; match: Match }>();
+  previous.sessions.forEach(session => {
+    session.rounds.forEach(round => {
+      round.matches.forEach(match => {
+        previousMatches.set(`${session.id}::${match.id}`, { round, match });
+      });
+    });
+  });
+
+  const events: Array<{ kind: 'final' | 'updated' | 'reopened'; detail: string }> = [];
+  snapshot.sessions.forEach(session => {
+    session.rounds.forEach(round => {
+      round.matches.forEach(match => {
+        const previousEntry = previousMatches.get(`${session.id}::${match.id}`);
+        const wasCompleted = previousEntry ? isMatchCompleted(previousEntry.match) : false;
+        const isCompleted = isMatchCompleted(match);
+
+        if (!wasCompleted && isCompleted) {
+          events.push({
+            kind: 'final',
+            detail: formatMatchResult(session, round, match, nameOf),
+          });
+          return;
+        }
+
+        if (wasCompleted && isCompleted && previousEntry) {
+          const previousScore = previousEntry.match.score;
+          const sameScore =
+            previousScore?.team1Score === match.score?.team1Score &&
+            previousScore?.team2Score === match.score?.team2Score;
+          if (!sameScore) {
+            events.push({
+              kind: 'updated',
+              detail: formatMatchResult(session, round, match, nameOf, previousScore),
+            });
+          }
+          return;
+        }
+
+        if (wasCompleted && !isCompleted && !match.skipped) {
+          events.push({
+            kind: 'reopened',
+            detail: formatMatchResult(
+              session,
+              round,
+              match,
+              nameOf,
+              previousEntry?.match.score,
+              false
+            ),
+          });
+        }
+      });
+    });
+  });
+
+  if (events.length === 0) return fallback;
+
+  if (events.length === 1) {
+    const event = events[0];
+    const label =
+      event.kind === 'final'
+        ? 'Match final'
+        : event.kind === 'updated'
+          ? 'Score updated'
+          : 'Match reopened';
+    return `${label}: ${event.detail} [${timestamp}]`;
+  }
+
+  const allFinals = events.every(event => event.kind === 'final');
+  const label = allFinals ? 'Match finals' : 'Match results updated';
+  const details = events.map(event => {
+    if (allFinals) return event.detail;
+    const prefix =
+      event.kind === 'final'
+        ? 'final'
+        : event.kind === 'updated'
+          ? 'score updated'
+          : 'reopened';
+    return `${prefix}: ${event.detail}`;
+  });
+  return `${label} (${events.length}): ${details.join('; ')} [${timestamp}]`;
 }
 
 interface CloudDocument {
@@ -95,7 +223,10 @@ export async function fetchCloudSnapshot(): Promise<{
   }
 }
 
-export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<boolean> {
+export async function pushCloudSnapshot(
+  snapshot: AppSnapshot,
+  commitMessage?: string
+): Promise<boolean> {
   if (!CLOUD_SYNC_ENABLED) return false;
   try {
     const content = `${JSON.stringify(
@@ -120,7 +251,9 @@ export async function pushCloudSnapshot(snapshot: AppSnapshot): Promise<boolean>
       body: JSON.stringify({
         path: STORE_PATH,
         content,
-        message: `Update pickleball-matchup stats (${new Date().toISOString()})`,
+        message:
+          commitMessage?.trim() ||
+          `Update pickleball-matchup stats (${new Date().toISOString()})`,
       }),
     });
     if (!response.ok) {

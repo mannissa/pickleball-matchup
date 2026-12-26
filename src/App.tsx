@@ -18,6 +18,7 @@ import {
   saveSyncEpoch,
 } from './utils/storage';
 import {
+  buildSyncCommitMessage,
   fetchCloudSnapshot,
   isCloudSyncAvailable,
   mergeSnapshots,
@@ -120,6 +121,7 @@ export function App() {
   const initialCloudSyncResolvedRef = useRef(false);
   const cloudSyncEnabledRef = useRef(false);
   const lastSyncedJsonRef = useRef<string | null>(null);
+  const lastSyncedSnapshotRef = useRef<AppSnapshot | null>(null);
 
   // Pull remote history on load and keep it fresh across devices/tabs.
   useEffect(() => {
@@ -177,7 +179,8 @@ export function App() {
         const localJson = snapshotJson(local);
         if (lastSyncedJsonRef.current !== localJson) {
           lastSyncedJsonRef.current = localJson;
-          await pushCloudSnapshot(local);
+          lastSyncedSnapshotRef.current = local;
+          await pushCloudSnapshot(local, buildSyncCommitMessage(local, null));
         }
         return;
       }
@@ -188,6 +191,7 @@ export function App() {
         clearLocalAppData();
         persistSnapshotLocally(remote);
         lastSyncedJsonRef.current = snapshotJson(remote);
+        lastSyncedSnapshotRef.current = remote;
         applySnapshot(remote);
         return;
       }
@@ -220,6 +224,7 @@ export function App() {
 
       if (mergedJson === remoteJson) {
         lastSyncedJsonRef.current = remoteJson;
+        lastSyncedSnapshotRef.current = remote;
         if (mergedJson !== localJson) {
           applySnapshot(merged);
         }
@@ -228,10 +233,11 @@ export function App() {
 
       // Local has data that is missing from or ahead of the remote store.
       lastSyncedJsonRef.current = mergedJson;
+      lastSyncedSnapshotRef.current = merged;
       if (mergedJson !== localJson) {
         applySnapshot(merged);
       }
-      await pushCloudSnapshot(merged);
+      await pushCloudSnapshot(merged, buildSyncCommitMessage(merged, remote));
     };
 
     void syncFromRemote();
@@ -308,8 +314,10 @@ export function App() {
     const json = snapshotJson(snapshot);
     if (json === lastSyncedJsonRef.current) return;
     const timer = setTimeout(() => {
+      const commitMessage = buildSyncCommitMessage(snapshot, lastSyncedSnapshotRef.current);
       lastSyncedJsonRef.current = json;
-      void pushCloudSnapshot(snapshot);
+      lastSyncedSnapshotRef.current = snapshot;
+      void pushCloudSnapshot(snapshot, commitMessage);
     }, 800);
     return () => clearTimeout(timer);
   }, [syncEpoch, players, archivedPlayers, settings, sessions, deletedSessionIds, deletedPlayerNames, cloudSyncEnabled]);
@@ -320,9 +328,13 @@ export function App() {
       ...current,
       syncEpoch: current.syncEpoch + 1,
     };
-    const pushed = await pushCloudSnapshot(nextSnapshot);
+    const pushed = await pushCloudSnapshot(
+      nextSnapshot,
+      `Kick everyone out: syncEpoch ${nextSnapshot.syncEpoch} (${new Date().toISOString()})`
+    );
     if (!pushed) return false;
     lastSyncedJsonRef.current = snapshotJson(nextSnapshot);
+    lastSyncedSnapshotRef.current = nextSnapshot;
     stateRef.current = nextSnapshot;
     clearLocalAppData();
     persistSnapshotLocally(nextSnapshot);
