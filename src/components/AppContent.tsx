@@ -45,6 +45,13 @@ function normalizePlayerName(name: string): string {
 const PLACING_RULE_DESCRIPTION =
   'Placing is based on win percentage (wins / games played). If tied, the higher average point differential ((points for - points against) / games played) ranks higher.';
 
+const MANUAL_MATCH_SLOTS: Array<{ index: 0 | 1 | 2 | 3; label: string; team: 1 | 2 }> = [
+  { index: 0, label: 'Team 1 Player 1', team: 1 },
+  { index: 1, label: 'Team 1 Player 2', team: 1 },
+  { index: 2, label: 'Team 2 Player 1', team: 2 },
+  { index: 3, label: 'Team 2 Player 2', team: 2 },
+];
+
 function averagePointDiff(stats: PlayerStats): number {
   return stats.gamesPlayed > 0 ? stats.pointDiff / stats.gamesPlayed : 0;
 }
@@ -346,6 +353,14 @@ export function AppContent({
   const [batchAddError, setBatchAddError] = useState('');
   const [percentageNotice, setPercentageNotice] = useState('');
   const [showRegenerateConfirm, setShowRegenerateConfirm] = useState(false);
+  const [showManualMatchModal, setShowManualMatchModal] = useState(false);
+  const [manualPlayerIds, setManualPlayerIds] = useState<[string, string, string, string]>([
+    '',
+    '',
+    '',
+    '',
+  ]);
+  const [manualMatchError, setManualMatchError] = useState('');
   const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null);
   const [showMatchDebug, setShowMatchDebug] = useState(false);
   const [sessionToDeleteId, setSessionToDeleteId] = useState<string | null>(null);
@@ -550,6 +565,164 @@ export function AppContent({
     setShowRegenerateConfirm(false);
     setActiveTab('session');
     playSound('whistle', settings.soundEnabled);
+  };
+
+  const openManualMatchModal = () => {
+    setManualPlayerIds(['', '', '', '']);
+    setManualMatchError('');
+    setShowManualMatchModal(true);
+  };
+
+  const setManualPlayer = (index: 0 | 1 | 2 | 3, playerId: string) => {
+    setManualPlayerIds(prev => {
+      const next: [string, string, string, string] = [...prev] as [string, string, string, string];
+      next[index] = playerId;
+      return next;
+    });
+    if (manualMatchError) setManualMatchError('');
+  };
+
+  const handleInsertManualMatch = (regenerateUpcoming: boolean) => {
+    if (!activeSession) return;
+    const activePlayers = players.filter(player => player.active);
+    if (activePlayers.length < 4) {
+      setManualMatchError('Select at least 4 active players first.');
+      return;
+    }
+    if (manualPlayerIds.some(id => id === '') || new Set(manualPlayerIds).size !== 4) {
+      setManualMatchError('Choose four different active players.');
+      return;
+    }
+    const activeIds = new Set(activePlayers.map(player => player.id));
+    if (!manualPlayerIds.every(id => activeIds.has(id))) {
+      setManualMatchError('All four players must be active for this session.');
+      return;
+    }
+
+    const insertedAt = Date.now();
+    const token = Math.random().toString(36).slice(2, 7);
+    const nameOf = (id: string) => players.find(player => player.id === id)?.name ?? id;
+    const manualMatch: Match = {
+      id: `manual_${insertedAt}_${token}`,
+      courtNumber: 1,
+      team1: [manualPlayerIds[0], manualPlayerIds[1]],
+      team2: [manualPlayerIds[2], manualPlayerIds[3]],
+      score: { completed: false },
+      manual: true,
+    };
+    const sittingOut = activePlayers
+      .filter(player => !manualPlayerIds.includes(player.id))
+      .map(player => player.id);
+    const manualLabel = `${nameOf(manualPlayerIds[0])} & ${nameOf(manualPlayerIds[1])} vs ${nameOf(manualPlayerIds[2])} & ${nameOf(manualPlayerIds[3])}`;
+    const manualRoundBase = {
+      id: `manual_round_${insertedAt}_${token}`,
+      matches: [manualMatch],
+      sittingOut,
+      timestamp: insertedAt,
+    };
+
+    let updatedSession: SessionState;
+
+    if (!regenerateUpcoming) {
+      const ordered = orderRounds(activeSession.rounds);
+      const firstUpcomingRound = ordered.find(round =>
+        round.matches.some(match => !isMatchSkipped(match) && !isMatchCompleted(match))
+      );
+      const existingUpcomingCount = ordered.reduce(
+        (count, round) =>
+          count + round.matches.filter(match => !isMatchSkipped(match) && !isMatchCompleted(match)).length,
+        0
+      );
+      const insertionRoundNumber =
+        firstUpcomingRound?.roundNumber ??
+        ordered.reduce((max, round) => Math.max(max, round.roundNumber), 0) + 1;
+      const shiftStartRound = (value: number | undefined) =>
+        value !== undefined && value > insertionRoundNumber ? value + 1 : value;
+      const shiftedRounds = ordered.map(round =>
+        round.roundNumber >= insertionRoundNumber
+          ? { ...round, roundNumber: round.roundNumber + 1 }
+          : round
+      );
+      const manualRound: Round = {
+        ...manualRoundBase,
+        roundNumber: insertionRoundNumber,
+      };
+      updatedSession = {
+        ...activeSession,
+        rounds: orderRounds([...shiftedRounds, manualRound]),
+        playPercentageStartRound: shiftStartRound(activeSession.playPercentageStartRound),
+        matchupHistoryStartRound: shiftStartRound(activeSession.matchupHistoryStartRound),
+        regenerationHistory: activeSession.regenerationHistory?.map(regeneration =>
+          regeneration.firstRoundNumber !== undefined &&
+          regeneration.firstRoundNumber >= insertionRoundNumber
+            ? { ...regeneration, firstRoundNumber: regeneration.firstRoundNumber + 1 }
+            : regeneration
+        ),
+      };
+      setUpcomingVisibleCount(prev =>
+        Math.min(existingUpcomingCount + 1, Math.max(5, prev + 1))
+      );
+    } else {
+      const plan = getRegenerationPlan(activeSession.rounds);
+      const insertionRoundNumber = plan.firstRoundNumber;
+      const manualRound: Round = {
+        ...manualRoundBase,
+        roundNumber: insertionRoundNumber,
+      };
+      const rounds: Round[] = [...plan.rounds, manualRound];
+      const countUpcoming = (list: Round[]) =>
+        list.reduce(
+          (count, round) =>
+            count + round.matches.filter(match => !isMatchSkipped(match) && !isMatchCompleted(match)).length,
+          0
+        );
+      let upcomingCount = countUpcoming(rounds);
+      let nextRoundNumber = insertionRoundNumber + 1;
+      let generatedMatches = 0;
+      let safety = 0;
+      while (upcomingCount < 5 && safety < 50) {
+        const round = generateSocialRound(players, activeSession.numCourts, rounds, nextRoundNumber, {
+          percentageBaselineRound: insertionRoundNumber,
+          matchupHistoryStartRound: insertionRoundNumber,
+        });
+        if (round.matches.length === 0) break;
+        rounds.push(round);
+        upcomingCount += round.matches.length;
+        generatedMatches += round.matches.length;
+        nextRoundNumber++;
+        safety++;
+      }
+      const currentConfig = buildScheduleConfiguration(players, activeSession.numCourts);
+      const regeneration: ScheduleRegeneration = {
+        id: `manual_regen_${insertedAt}_${token}`,
+        timestamp: insertedAt,
+        firstRoundNumber: insertionRoundNumber,
+        replacedMatches: plan.replacedMatches,
+        generatedMatches,
+        changes: [
+          `Manual match inserted as Round ${insertionRoundNumber}, Court 1: ${manualLabel}.`,
+          ...describeScheduleChanges(activeSession.lastGeneratedConfig, currentConfig),
+          'Matchup history and skipped matchup bans reset for the regenerated schedule.',
+        ],
+      };
+      updatedSession = {
+        ...activeSession,
+        rounds: orderRounds(rounds),
+        lastGeneratedConfig: currentConfig,
+        playPercentageStartRound: insertionRoundNumber,
+        matchupHistoryStartRound: insertionRoundNumber,
+        regenerationHistory: [...(activeSession.regenerationHistory ?? []), regeneration],
+      };
+      setUpcomingVisibleCount(5);
+    }
+
+    setActiveSession(updatedSession);
+    setSessions(prev => prev.map(s => s.id === updatedSession.id ? updatedSession : s));
+    setShowManualMatchModal(false);
+    setManualPlayerIds(['', '', '', '']);
+    setManualMatchError('');
+    setActiveTab('session');
+    playSound('success', settings.soundEnabled);
   };
 
   const handleShowMoreUpcoming = () => {
@@ -821,6 +994,9 @@ export function AppContent({
   };
 
   const activePlayersList = players.filter(p => p.active);
+  const activePlayersSorted = [...activePlayersList].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+  );
   const scheduleNeedsRegeneration = Boolean(
     activeSession?.lastGeneratedConfig &&
     !scheduleConfigurationsMatch(
@@ -1023,9 +1199,16 @@ export function AppContent({
         }`}
       >
         <div className="flex justify-between items-center mb-3 gap-2 pr-2">
-          <span className="font-bold text-xs uppercase tracking-wider text-emerald-800 bg-slate-100 px-2 py-0.5 rounded">
-            Round {round.roundNumber} • Court {match.courtNumber}
-          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-bold text-xs uppercase tracking-wider text-emerald-800 bg-slate-100 px-2 py-0.5 rounded">
+              Round {round.roundNumber} • Court {match.courtNumber}
+            </span>
+            {match.manual && (
+              <span className="text-[10px] bg-indigo-100 text-indigo-800 font-bold px-2 py-0.5 rounded">
+                Manual
+              </span>
+            )}
+          </div>
           <div className="flex items-center gap-1.5">
             {isSkipped ? (
               <span className="text-[10px] bg-slate-500 text-white font-bold px-2 py-0.5 rounded">
@@ -1258,17 +1441,29 @@ export function AppContent({
                           Next {nextUpcomingMatches.length} of {upcomingMatches.length}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setUpcomingMatchesExpanded(expanded => !expanded)}
-                        aria-expanded={upcomingMatchesExpanded}
-                        aria-controls="upcoming-matches-content"
-                        aria-label={`${upcomingMatchesExpanded ? 'Collapse' : 'Expand'} upcoming matches`}
-                        className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-lg"
-                      >
-                        {upcomingMatchesExpanded ? 'Hide' : 'Show'}
-                        <ChevronDown className={`w-4 h-4 transition-transform ${upcomingMatchesExpanded ? 'rotate-180' : ''}`} />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={openManualMatchModal}
+                          disabled={activePlayersList.length < 4}
+                          title="Insert a manual match as the next upcoming match"
+                          className="flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 disabled:opacity-40 border border-emerald-200 rounded-lg"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Manual Match</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setUpcomingMatchesExpanded(expanded => !expanded)}
+                          aria-expanded={upcomingMatchesExpanded}
+                          aria-controls="upcoming-matches-content"
+                          aria-label={`${upcomingMatchesExpanded ? 'Collapse' : 'Expand'} upcoming matches`}
+                          className="flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 hover:bg-slate-200 rounded-lg"
+                        >
+                          {upcomingMatchesExpanded ? 'Hide' : 'Show'}
+                          <ChevronDown className={`w-4 h-4 transition-transform ${upcomingMatchesExpanded ? 'rotate-180' : ''}`} />
+                        </button>
+                      </div>
                     </div>
                     <div id="upcoming-matches-content" hidden={!upcomingMatchesExpanded} className="space-y-2.5">
                     {unanchoredRegenerations.map(renderRegenerationMessage)}
@@ -2192,6 +2387,128 @@ export function AppContent({
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: INSERT MANUAL MATCH */}
+      {showManualMatchModal && activeSession && (
+        <div
+          className="fixed inset-0 bg-slate-950/60 z-50 flex items-center justify-center p-3 backdrop-blur-xs overflow-y-auto"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="manual-match-title"
+        >
+          <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl space-y-4 animate-in fade-in zoom-in-95">
+            <div className="flex justify-between items-start gap-3">
+              <div>
+                <h3 id="manual-match-title" className="text-lg font-bold text-slate-900">
+                  Manual Match
+                </h3>
+                <p className="text-sm text-slate-600 mt-1">
+                  Choose four active players. The match will be inserted as the next match, before the existing upcoming matches.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowManualMatchModal(false);
+                  setManualMatchError('');
+                }}
+                className="p-1 rounded-lg text-slate-400 hover:text-slate-600"
+                aria-label="Cancel"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {activePlayersList.length < 4 ? (
+              <p className="text-sm font-semibold text-rose-600">
+                Select at least 4 active players before inserting a manual match.
+              </p>
+            ) : (
+              <>
+                <div className="space-y-2">
+                  {[1, 2].map(team => (
+                    <div key={team} className="space-y-1.5">
+                      <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Team {team}
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {MANUAL_MATCH_SLOTS.filter(slot => slot.team === team).map(slot => (
+                          <label key={slot.index} className="space-y-1">
+                            <span className="sr-only">{slot.label}</span>
+                            <select
+                              aria-label={slot.label}
+                              value={manualPlayerIds[slot.index]}
+                              onChange={e => setManualPlayer(slot.index, e.target.value)}
+                              className="w-full bg-slate-50 border border-slate-300 rounded-xl px-2.5 py-2 text-sm text-slate-900 font-semibold focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                            >
+                              <option value="">Select player</option>
+                              {activePlayersSorted.map(player => (
+                                <option
+                                  key={player.id}
+                                  value={player.id}
+                                  disabled={manualPlayerIds.some(
+                                    (id, index) => index !== slot.index && id === player.id
+                                  )}
+                                >
+                                  {player.name}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                {manualMatchError && (
+                  <p role="alert" className="text-xs font-semibold text-rose-600">
+                    {manualMatchError}
+                  </p>
+                )}
+
+                <div className="space-y-3 pt-1">
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => handleInsertManualMatch(false)}
+                      className="w-full px-4 py-2.5 bg-white hover:bg-slate-50 text-emerald-700 border border-emerald-300 rounded-xl text-sm font-bold transition"
+                    >
+                      Insert Without Regenerating
+                    </button>
+                    <p className="text-[11px] text-slate-500 text-center">
+                      Adds this next match and keeps existing upcoming matches as-is.
+                    </p>
+                  </div>
+                  <div className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => handleInsertManualMatch(true)}
+                      className="w-full px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold shadow transition"
+                    >
+                      Insert &amp; Regenerate Upcoming
+                    </button>
+                    <p className="text-[11px] text-slate-500 text-center">
+                      Adds this next match and rebuilds the upcoming matches after it using current players and play percentages.
+                    </p>
+                  </div>
+                </div>
+              </>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                setShowManualMatchModal(false);
+                setManualMatchError('');
+              }}
+              className="w-full px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold rounded-xl transition"
+            >
+              Cancel
+            </button>
           </div>
         </div>
       )}

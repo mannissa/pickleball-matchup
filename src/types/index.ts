@@ -19,6 +19,7 @@ export interface Match {
   team2: [string, string]; // [player3Id, player4Id]
   score?: MatchScore;
   skipped?: boolean; // true when the match was skipped/cancelled and should not count
+  manual?: boolean; // true when the match was manually inserted
 }
 
 export interface Round {
